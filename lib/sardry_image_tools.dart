@@ -7,9 +7,12 @@ export 'src/heic_converter.dart'
 export 'src/image_resize.dart'
     show
         ResizeResult,
+        UploadImageResult,
         kDefaultMaxImageDimension,
         kDefaultMaxResizePixels,
         kDefaultResizeJpegQuality,
+        prepareImageForUpload,
+        prepareImageForUploadSync,
         resizeImageIfExceeds,
         resizeImageIfExceedsSync;
 export 'src/image_tools.dart'
@@ -17,6 +20,7 @@ export 'src/image_tools.dart'
         SanitizeResult,
         isHeicBytes,
         replaceExtensionWithJpg,
+        replaceExtensionWithWebp,
         sanitizeImageMetadata,
         sanitizeImageMetadataWithResult,
         stripImageMetadataKeepingOrientation,

@@ -239,6 +239,18 @@ void main() {
         replaceExtensionWithJpg('dir.with.dot/photo'),
         'dir.with.dot/photo.jpg',
       );
+      expect(replaceExtensionWithJpg('.hidden'), '.hidden.jpg');
+      expect(replaceExtensionWithJpg('dir/.hidden'), 'dir/.hidden.jpg');
+      expect(replaceExtensionWithJpg('.hidden.png'), '.hidden.jpg');
+      expect(replaceExtensionWithJpg('..hidden'), '..hidden.jpg');
+      expect(replaceExtensionWithJpg('dir/..hidden'), 'dir/..hidden.jpg');
+      expect(replaceExtensionWithJpg('..hidden.png'), '..hidden.jpg');
+      expect(replaceExtensionWithJpg('photo.'), 'photo.jpg');
+      expect(replaceExtensionWithJpg('dir/photo.'), 'dir/photo.jpg');
+      expect(
+        replaceExtensionWithJpg(r'dir\.hidden\photo.HEIC'),
+        r'dir\.hidden\photo.jpg',
+      );
     });
   });
 

@@ -21,9 +21,29 @@ bool isHeicBytes(Uint8List bytes, {String? fileName}) {
 }
 
 /// ファイル名の末尾の拡張子を `.jpg` に置き換える。拡張子が無ければ付与する。
-String replaceExtensionWithJpg(String fileName) {
+///
+/// パス区切り（`/` / `\`）より後ろのベース名先頭にある連続ドットは拡張子の
+/// 区切りとみなさない（例: `.hidden` -> `.hidden.jpg`、`..hidden` ->
+/// `..hidden.jpg`）。
+String replaceExtensionWithJpg(String fileName) =>
+    _replaceExtension(fileName, 'jpg');
+
+/// ファイル名の末尾の拡張子を `.webp` に置き換える。拡張子が無ければ付与する。
+///
+/// パス区切り（`/` / `\`）より後ろのベース名先頭にある連続ドットは拡張子の
+/// 区切りとみなさない（例: `.hidden` -> `.hidden.webp`、`..hidden` ->
+/// `..hidden.webp`）。
+String replaceExtensionWithWebp(String fileName) =>
+    _replaceExtension(fileName, 'webp');
+
+String _replaceExtension(String fileName, String extension) {
   final slash = fileName.lastIndexOf(RegExp(r'[/\\]'));
+  final baseStart = slash + 1;
+  var firstNonDot = baseStart;
+  while (firstNonDot < fileName.length && fileName[firstNonDot] == '.') {
+    firstNonDot++;
+  }
   final dot = fileName.lastIndexOf('.');
-  if (dot <= slash + 1) return '$fileName.jpg';
-  return '${fileName.substring(0, dot)}.jpg';
+  if (dot < firstNonDot) return '$fileName.$extension';
+  return '${fileName.substring(0, dot)}.$extension';
 }
