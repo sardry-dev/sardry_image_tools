@@ -32,7 +32,15 @@ iOS のネイティブ実装は未提供です。iOS では `OsHeicToJpegConvert
   - マジックバイト（ISO BMFF の `ftyp` ブランド）で HEIC / HEIF を判定します。
     判定できない場合のみファイル名の拡張子にフォールバックします。
 - `replaceExtensionWithJpg(String fileName)`
-  - ファイル名の拡張子を `.jpg` に置き換えます。
+  - ファイル名の末尾の拡張子を `.jpg` に置き換えます。拡張子が無ければ付与します。
+    パス区切り（`/` / `\`）より後ろのベース名先頭にある連続ドットは拡張子の
+    区切りとみなさず、`.hidden` は `.hidden.jpg`、`..hidden` は
+    `..hidden.jpg` になります。
+- `replaceExtensionWithWebp(String fileName)`
+  - ファイル名の末尾の拡張子を `.webp` に置き換えます。拡張子が無ければ付与し、
+    パス区切りやドット始まりの隠しファイルも `replaceExtensionWithJpg` と
+    同様に扱います（`.hidden` は `.hidden.webp`、`..hidden` は
+    `..hidden.webp` になります）。
 - `SanitizeResult` / `stripImageMetadataKeepingOrientationWithResult(Uint8List bytes)`
   - JPEG / PNG / WebP のメタデータを同期的に除去し、結果を `SanitizeResult`
     （`bytes` と `failed`）で返します。回転情報（EXIF Orientation の 2..8）だけは
@@ -77,6 +85,37 @@ iOS のネイティブ実装は未提供です。iOS では `OsHeicToJpegConvert
     取得不能・リサイズが必要な場合の `maxPixels` 超過・リサイズ失敗・前処理の
     想定外例外時は元のバイト列を `resized: false` で返し、`onWarning` で警告を
     通知します。リサイズ不要な小画像は `maxPixels` が低くても警告しません。
+- `UploadImageResult` / `prepareImageForUploadSync(Uint8List bytes, {int? maxDimension = kDefaultMaxImageDimension, bool convertJpegAndPngToWebp = false, int quality = kDefaultResizeJpegQuality, int maxPixels = kDefaultMaxResizePixels})`
+  - 静止画の JPEG / PNG / WebP を 1 パスで正立化・メタデータ除去・縮小し、
+    必要に応じて JPEG / PNG を WebP に変換します。`UploadImageResult` は
+    `bytes`・`resized`・`convertedToWebp`・`width`・`height` を返し、`width` /
+    `height` は正立後の表示寸法です。
+  - `convertJpegAndPngToWebp` が `true` の場合、JPEG は非可逆 WebP（VP8）、
+    PNG は透過を保持する可逆 WebP（VP8L）に変換します。サイズ逆転ガードは
+    なく、対象形式なら常に WebP を出力します。1 回のデコードで Orientation
+    2..8 の正立化、EXIF / GPS / PNG テキストメタデータの除去（ICC は保持）、
+    `Interpolation.average` による縮小、WebP 変換をまとめて行います。
+  - 正立化・メタデータ除去・縮小・WebP 変換は処理対象になった場合にのみ
+    実行されます。変換不要・リサイズ不要で元のバイト列を返す場合は元の
+    メタデータが残ります（ただし `width` / `height` は正立後の表示寸法を
+    返します）。
+  - 変換要否は軽量なヘッダ判定で決め、不要な場合はフルデコードや isolate
+    起動を行わず元のバイト列と正立後の寸法を返します。`maxDimension` が
+    `null` の場合は縮小せず、`maxDimension == null` かつ
+    `convertJpegAndPngToWebp == false` の場合は何もせず即座に返します
+    （この即時返却時は `width` / `height` を取得せず `null` になります）。
+    `maxDimension` が 0 以下（`null` を除く）または `maxPixels` が 0 以下なら
+    `ArgumentError` を投げます。対象外（GIF・未変換 HEIC・非画像・空データ）・
+    APNG・アニメーション WebP・破損データ・`maxPixels` 超過・例外時は元の
+    バイト列を `resized: false, convertedToWebp: false` で返します。
+- `prepareImageForUpload(Uint8List bytes, {int? maxDimension = kDefaultMaxImageDimension, bool convertJpegAndPngToWebp = false, int quality = kDefaultResizeJpegQuality, int maxPixels = kDefaultMaxResizePixels, ImageToolsWarningLogger? onWarning})`
+  - `prepareImageForUploadSync` の非同期版です。ヘッダ判定はメイン isolate で
+    行い、実際のデコード・変換が必要な場合のみ `Isolate.run` で実行します。
+    破損データ・サイズ取得不能・`maxPixels` 超過・変換失敗・想定外例外時は
+    元のバイト列を返し、`onWarning` で警告を通知します。警告文言は指定した
+    リサイズ・WebP 変換の有無に応じた内容になります。元のバイト列を返す
+    場合のメタデータ保持と即時返却時の `width` / `height` の扱いは同期版と
+    同じです。
 - `HeicToJpegConverter` / `ImageToolsWarningLogger` / `OsHeicToJpegConverter`
   - `OsHeicToJpegConverter` は MethodChannel
     (`com.tomadoi.app.sardry/image` / `convertHeicToJpeg`) で OS の HEIC 変換を呼び出します。

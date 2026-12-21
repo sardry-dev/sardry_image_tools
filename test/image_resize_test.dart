@@ -1053,4 +1053,954 @@ void main() {
       }
     });
   });
+
+  group('prepareImageForUpload WebP 変換', () {
+    test('2048px 以下の JPEG / PNG を WebP に変換する', () async {
+      for (final format in [_TestFormat.jpeg, _TestFormat.png]) {
+        final input = _encode(format, _makeImage(200, 100));
+        final results = [
+          prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+          await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+        ];
+        for (final result in results) {
+          expect(result.resized, isFalse, reason: '$format');
+          expect(result.convertedToWebp, isTrue, reason: '$format');
+          expect(result.width, 200, reason: '$format');
+          expect(result.height, 100, reason: '$format');
+          expect(identical(result.bytes, input), isFalse, reason: '$format');
+          _expectFormat(result.bytes, _TestFormat.webp);
+
+          final decoded = img.decodeImage(result.bytes);
+          expect(decoded, isNotNull, reason: '$format');
+          expect(decoded!.width, 200, reason: '$format');
+          expect(decoded.height, 100, reason: '$format');
+        }
+      }
+    });
+
+    test('PNG は可逆 WebP（VP8L）に変換し透過含む全画素を保持する', () async {
+      final source = img.Image(width: 64, height: 48, numChannels: 4);
+      for (var y = 0; y < source.height; y++) {
+        for (var x = 0; x < source.width; x++) {
+          final alpha = x % 4 == 0 ? 0 : (x * 7 + y * 13) % 256;
+          source.setPixelRgba(
+            x,
+            y,
+            (x * 17) % 256,
+            (y * 23) % 256,
+            ((x + y) * 29) % 256,
+            alpha,
+          );
+        }
+      }
+      final input = img.encodePng(source);
+      final original = img.decodePng(input);
+      expect(original, isNotNull);
+
+      final results = [
+        prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+        await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+      ];
+      for (final result in results) {
+        expect(result.resized, isFalse);
+        expect(result.convertedToWebp, isTrue);
+        expect(result.width, 64);
+        expect(result.height, 48);
+
+        final chunks = _parseWebp(result.bytes);
+        final fourccs = chunks.map((chunk) => chunk.fourcc).toList();
+        expect(fourccs, contains('VP8L'));
+        expect(fourccs, isNot(contains('VP8 ')));
+
+        final decoded = img.decodeWebP(result.bytes);
+        expect(decoded, isNotNull);
+        expect(decoded!.width, original!.width);
+        expect(decoded.height, original.height);
+        expect(decoded.numChannels, 4);
+        for (var y = 0; y < decoded.height; y++) {
+          for (var x = 0; x < decoded.width; x++) {
+            final expected = original.getPixel(x, y);
+            final actual = decoded.getPixel(x, y);
+            expect(
+              [actual.r, actual.g, actual.b, actual.a],
+              [expected.r, expected.g, expected.b, expected.a],
+              reason: 'pixel ($x, $y)',
+            );
+          }
+        }
+      }
+    });
+
+    test('JPEG は非可逆 WebP（VP8）に変換する', () async {
+      final input = _encode(_TestFormat.jpeg, _makeImage(200, 100));
+      final results = [
+        prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+        await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+      ];
+      for (final result in results) {
+        expect(result.resized, isFalse);
+        expect(result.convertedToWebp, isTrue);
+        expect(result.width, 200);
+        expect(result.height, 100);
+        _expectFormat(result.bytes, _TestFormat.webp);
+
+        final fourccs = _parseWebp(result.bytes)
+            .map((chunk) => chunk.fourcc)
+            .toList();
+        expect(fourccs, contains('VP8 '));
+        expect(fourccs, isNot(contains('VP8L')));
+
+        final decoded = img.decodeImage(result.bytes);
+        expect(decoded, isNotNull);
+        expect(decoded!.width, 200);
+        expect(decoded.height, 100);
+      }
+    });
+
+    test('2048px 超の JPEG / PNG を 1 パスで 2048px 縮小＋WebP 変換する', () async {
+      for (final format in [_TestFormat.jpeg, _TestFormat.png]) {
+        final input = _encode(format, _makeImage(2100, 1050));
+        final results = [
+          prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+          await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+        ];
+        for (final result in results) {
+          expect(result.resized, isTrue, reason: '$format');
+          expect(result.convertedToWebp, isTrue, reason: '$format');
+          expect(result.width, 2048, reason: '$format');
+          expect(result.height, 1024, reason: '$format');
+          _expectFormat(result.bytes, _TestFormat.webp);
+
+          final fourccs = _parseWebp(result.bytes)
+              .map((chunk) => chunk.fourcc)
+              .toList();
+          if (format == _TestFormat.png) {
+            expect(fourccs, contains('VP8L'), reason: '$format');
+          } else {
+            expect(fourccs, contains('VP8 '), reason: '$format');
+          }
+
+          final decoded = img.decodeImage(result.bytes);
+          expect(decoded, isNotNull, reason: '$format');
+          expect(decoded!.width, 2048, reason: '$format');
+          expect(decoded.height, 1024, reason: '$format');
+        }
+      }
+    });
+
+    test('maxDimension: null で 2048px 超も原寸のまま WebP 変換する', () async {
+      for (final format in [_TestFormat.jpeg, _TestFormat.png]) {
+        final input = _encode(format, _makeImage(2100, 1050));
+        final results = [
+          prepareImageForUploadSync(
+            input,
+            maxDimension: null,
+            convertJpegAndPngToWebp: true,
+          ),
+          await prepareImageForUpload(
+            input,
+            maxDimension: null,
+            convertJpegAndPngToWebp: true,
+          ),
+        ];
+        for (final result in results) {
+          expect(result.resized, isFalse, reason: '$format');
+          expect(result.convertedToWebp, isTrue, reason: '$format');
+          expect(result.width, 2100, reason: '$format');
+          expect(result.height, 1050, reason: '$format');
+          _expectFormat(result.bytes, _TestFormat.webp);
+
+          final decoded = img.decodeImage(result.bytes);
+          expect(decoded, isNotNull, reason: '$format');
+          expect(decoded!.width, 2100, reason: '$format');
+          expect(decoded.height, 1050, reason: '$format');
+        }
+      }
+    });
+
+    test('Orientation 6 の JPEG を正立化し EXIF/GPS なしの WebP に変換する', () async {
+      final base = _encode(_TestFormat.jpeg, _makeOrientationSource());
+      final exif = img.decodeJpgExif(_fixture('sample_exif_gps_orient6.jpg'));
+      expect(exif, isNotNull);
+      final injected = img.injectJpgExif(base, exif!);
+      expect(injected, isNotNull);
+      final input = injected!;
+
+      final results = [
+        prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+        await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+      ];
+      for (final result in results) {
+        expect(result.resized, isFalse);
+        expect(result.convertedToWebp, isTrue);
+        expect(result.width, 100);
+        expect(result.height, 200);
+
+        final fourccs = _parseWebp(result.bytes)
+            .map((chunk) => chunk.fourcc)
+            .toList();
+        expect(fourccs, isNot(contains('EXIF')));
+        expect(fourccs, isNot(contains('XMP ')));
+
+        final decoded = img.decodeImage(result.bytes);
+        expect(decoded, isNotNull);
+        expect(decoded!.width, 100);
+        expect(decoded.height, 200);
+
+        final colors = _orientationColors[6]!;
+        final w = decoded.width;
+        final h = decoded.height;
+        final samplePoints = [
+          (w ~/ 4, h ~/ 4),
+          (w * 3 ~/ 4, h ~/ 4),
+          (w ~/ 4, h * 3 ~/ 4),
+          (w * 3 ~/ 4, h * 3 ~/ 4),
+        ];
+        for (var i = 0; i < 4; i++) {
+          _expectPixelNear(
+            decoded,
+            samplePoints[i].$1,
+            samplePoints[i].$2,
+            colors[i],
+            80,
+            reason: 'quadrant=$i',
+          );
+        }
+
+        final text = latin1.decode(result.bytes, allowInvalid: true);
+        expect(text, isNot(contains('SardryCam')));
+        expect(text, isNot(contains('Sardry Secret')));
+      }
+    });
+
+    test('Orientation 6 とテキストを持つ PNG を正立化しメタデータなしの WebP に変換する', () async {
+      var input = _encodeWithOrientation(
+        _TestFormat.png,
+        _makeOrientationSource(),
+        6,
+      );
+      input = _insertPngChunkAfterIhdr(input, 'tEXt', [
+        ...ascii.encode('Comment'),
+        0,
+        ...ascii.encode('PNG secret tEXt'),
+      ]);
+      input = _insertPngChunkAfterIhdr(input, 'iTXt', [
+        ...ascii.encode('Description'),
+        0,
+        0,
+        0,
+        0,
+        0,
+        ...ascii.encode('PNG secret iTXt'),
+      ]);
+
+      final results = [
+        prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+        await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+      ];
+      for (final result in results) {
+        expect(result.resized, isFalse);
+        expect(result.convertedToWebp, isTrue);
+        expect(result.width, 100);
+        expect(result.height, 200);
+
+        final fourccs = _parseWebp(result.bytes)
+            .map((chunk) => chunk.fourcc)
+            .toList();
+        expect(fourccs, contains('VP8L'));
+        expect(fourccs, isNot(contains('EXIF')));
+        expect(fourccs, isNot(contains('XMP ')));
+
+        final decoded = img.decodeImage(result.bytes);
+        expect(decoded, isNotNull);
+        expect(decoded!.width, 100);
+        expect(decoded.height, 200);
+
+        final colors = _orientationColors[6]!;
+        final w = decoded.width;
+        final h = decoded.height;
+        final samplePoints = [
+          (w ~/ 4, h ~/ 4),
+          (w * 3 ~/ 4, h ~/ 4),
+          (w ~/ 4, h * 3 ~/ 4),
+          (w * 3 ~/ 4, h * 3 ~/ 4),
+        ];
+        for (var i = 0; i < 4; i++) {
+          _expectPixelNear(
+            decoded,
+            samplePoints[i].$1,
+            samplePoints[i].$2,
+            colors[i],
+            2,
+            reason: 'quadrant=$i',
+          );
+        }
+
+        final text = latin1.decode(result.bytes, allowInvalid: true);
+        expect(text, isNot(contains('PNG secret tEXt')));
+        expect(text, isNot(contains('PNG secret iTXt')));
+      }
+    });
+
+    test('Orientation 1..8 の JPEG / PNG を正立化して WebP に変換する', () async {
+      final source = _makeOrientationSource();
+      for (final format in [_TestFormat.jpeg, _TestFormat.png]) {
+        for (var orientation = 1; orientation <= 8; orientation++) {
+          final input = _encodeWithOrientation(format, source, orientation);
+          final expectedWidth = orientation >= 5 ? 100 : 200;
+          final expectedHeight = orientation >= 5 ? 200 : 100;
+          final reason = '$format orientation=$orientation';
+          final results = [
+            prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+            if (orientation == 6)
+              await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+          ];
+          for (final result in results) {
+            expect(result.resized, isFalse, reason: reason);
+            expect(result.convertedToWebp, isTrue, reason: reason);
+            expect(result.width, expectedWidth, reason: reason);
+            expect(result.height, expectedHeight, reason: reason);
+            _expectFormat(result.bytes, _TestFormat.webp);
+
+            final fourccs = _parseWebp(result.bytes)
+                .map((chunk) => chunk.fourcc)
+                .toList();
+            expect(fourccs, isNot(contains('EXIF')), reason: reason);
+            expect(fourccs, isNot(contains('XMP ')), reason: reason);
+            if (format == _TestFormat.png) {
+              expect(fourccs, contains('VP8L'), reason: reason);
+              expect(fourccs, isNot(contains('VP8 ')), reason: reason);
+            } else {
+              expect(fourccs, contains('VP8 '), reason: reason);
+              expect(fourccs, isNot(contains('VP8L')), reason: reason);
+            }
+
+            final decoded = img.decodeImage(result.bytes);
+            expect(decoded, isNotNull, reason: reason);
+            expect(decoded!.width, expectedWidth, reason: reason);
+            expect(decoded.height, expectedHeight, reason: reason);
+
+            final colors = _orientationColors[orientation]!;
+            final tolerance = format == _TestFormat.png ? 2 : 80;
+            final w = decoded.width;
+            final h = decoded.height;
+            final samplePoints = [
+              (w ~/ 4, h ~/ 4),
+              (w * 3 ~/ 4, h ~/ 4),
+              (w ~/ 4, h * 3 ~/ 4),
+              (w * 3 ~/ 4, h * 3 ~/ 4),
+            ];
+            for (var i = 0; i < 4; i++) {
+              _expectPixelNear(
+                decoded,
+                samplePoints[i].$1,
+                samplePoints[i].$2,
+                colors[i],
+                tolerance,
+                reason: '$reason quadrant=$i',
+              );
+            }
+          }
+        }
+      }
+    });
+
+    test('Orientation 6 の JPEG / PNG を 1 パスで縮小＋WebP 変換する', () async {
+      final source = _makeOrientationSource();
+      for (final format in [_TestFormat.jpeg, _TestFormat.png]) {
+        final input = _encodeWithOrientation(format, source, 6);
+        final results = [
+          prepareImageForUploadSync(
+            input,
+            maxDimension: 100,
+            convertJpegAndPngToWebp: true,
+          ),
+          await prepareImageForUpload(
+            input,
+            maxDimension: 100,
+            convertJpegAndPngToWebp: true,
+          ),
+        ];
+        for (final result in results) {
+          expect(result.resized, isTrue, reason: '$format');
+          expect(result.convertedToWebp, isTrue, reason: '$format');
+          expect(result.width, 50, reason: '$format');
+          expect(result.height, 100, reason: '$format');
+          _expectFormat(result.bytes, _TestFormat.webp);
+
+          final fourccs = _parseWebp(result.bytes)
+              .map((chunk) => chunk.fourcc)
+              .toList();
+          expect(fourccs, isNot(contains('EXIF')), reason: '$format');
+          expect(fourccs, isNot(contains('XMP ')), reason: '$format');
+          if (format == _TestFormat.png) {
+            expect(fourccs, contains('VP8L'), reason: '$format');
+          } else {
+            expect(fourccs, contains('VP8 '), reason: '$format');
+          }
+
+          final decoded = img.decodeImage(result.bytes);
+          expect(decoded, isNotNull, reason: '$format');
+          expect(decoded!.width, 50, reason: '$format');
+          expect(decoded.height, 100, reason: '$format');
+
+          final colors = _orientationColors[6]!;
+          final tolerance = format == _TestFormat.png ? 2 : 80;
+          final samplePoints = [
+            (decoded.width ~/ 4, decoded.height ~/ 4),
+            (decoded.width * 3 ~/ 4, decoded.height ~/ 4),
+            (decoded.width ~/ 4, decoded.height * 3 ~/ 4),
+            (decoded.width * 3 ~/ 4, decoded.height * 3 ~/ 4),
+          ];
+          for (var i = 0; i < 4; i++) {
+            _expectPixelNear(
+              decoded,
+              samplePoints[i].$1,
+              samplePoints[i].$2,
+              colors[i],
+              tolerance,
+              reason: '$format quadrant=$i',
+            );
+          }
+        }
+      }
+    });
+
+    test('透過 PNG を 2048px 超から縮小＋可逆 WebP 変換してもアルファを保持する', () {
+      final input = img.encodePng(_makeTransparentImage(2100, 100));
+      final result = prepareImageForUploadSync(
+        input,
+        convertJpegAndPngToWebp: true,
+      );
+      expect(result.resized, isTrue);
+      expect(result.convertedToWebp, isTrue);
+      expect(result.width, 2048);
+      expect(result.height, 98);
+
+      final fourccs = _parseWebp(result.bytes)
+          .map((chunk) => chunk.fourcc)
+          .toList();
+      expect(fourccs, contains('VP8L'));
+      expect(fourccs, isNot(contains('VP8 ')));
+
+      final decoded = img.decodeWebP(result.bytes);
+      expect(decoded, isNotNull);
+      expect(decoded!.width, 2048);
+      expect(decoded.height, 98);
+      expect(decoded.numChannels, 4);
+      final left = decoded.getPixel(decoded.width ~/ 4, decoded.height ~/ 2);
+      expect(left.a, 255);
+      final right = decoded.getPixel(
+        decoded.width * 3 ~/ 4,
+        decoded.height ~/ 2,
+      );
+      expect(right.a, 0);
+    });
+
+    test('WebP 変換でも quality は 1..100 に clamp される', () async {
+      for (final format in [_TestFormat.jpeg, _TestFormat.png]) {
+        final input = _encode(format, _makeImage(64, 48));
+        for (final quality in [-5, 0, 101, 1000]) {
+          final result = prepareImageForUploadSync(
+            input,
+            convertJpegAndPngToWebp: true,
+            quality: quality,
+          );
+          final reason = '$format quality=$quality';
+          expect(result.resized, isFalse, reason: reason);
+          expect(result.convertedToWebp, isTrue, reason: reason);
+          expect(img.decodeWebP(result.bytes), isNotNull, reason: reason);
+        }
+      }
+      final asyncResult = await prepareImageForUpload(
+        _encode(_TestFormat.jpeg, _makeImage(64, 48)),
+        convertJpegAndPngToWebp: true,
+        quality: 0,
+      );
+      expect(asyncResult.convertedToWebp, isTrue);
+      expect(img.decodeWebP(asyncResult.bytes), isNotNull);
+    });
+
+    test('変換のみ指定時の maxPixels 境界と 2048px ちょうどの扱い', () async {
+      final png = _encode(_TestFormat.png, _makeImage(100, 100));
+      final syncOk = prepareImageForUploadSync(
+        png,
+        maxDimension: null,
+        convertJpegAndPngToWebp: true,
+        maxPixels: 10000,
+      );
+      expect(syncOk.resized, isFalse);
+      expect(syncOk.convertedToWebp, isTrue);
+      expect(syncOk.width, 100);
+      expect(syncOk.height, 100);
+
+      final asyncOk = await prepareImageForUpload(
+        png,
+        maxDimension: null,
+        convertJpegAndPngToWebp: true,
+        maxPixels: 10000,
+      );
+      expect(asyncOk.convertedToWebp, isTrue);
+
+      for (final format in [_TestFormat.jpeg, _TestFormat.png]) {
+        final input = _encode(format, _makeImage(100, 100));
+        final syncExceeded = prepareImageForUploadSync(
+          input,
+          maxDimension: null,
+          convertJpegAndPngToWebp: true,
+          maxPixels: 9999,
+        );
+        expect(syncExceeded.resized, isFalse, reason: '$format');
+        expect(syncExceeded.convertedToWebp, isFalse, reason: '$format');
+        expect(identical(syncExceeded.bytes, input), isTrue, reason: '$format');
+
+        final warnings = <String>[];
+        final asyncExceeded = await prepareImageForUpload(
+          input,
+          maxDimension: null,
+          convertJpegAndPngToWebp: true,
+          maxPixels: 9999,
+          onWarning: (message, [error, stackTrace]) {
+            warnings.add(message);
+          },
+        );
+        expect(asyncExceeded.resized, isFalse, reason: '$format');
+        expect(asyncExceeded.convertedToWebp, isFalse, reason: '$format');
+        expect(
+          identical(asyncExceeded.bytes, input),
+          isTrue,
+          reason: '$format',
+        );
+        expect(warnings, hasLength(1), reason: '$format');
+      }
+
+      for (final format in [_TestFormat.jpeg, _TestFormat.png]) {
+        final input = _encode(format, _makeImage(2048, 100));
+        final results = [
+          prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+          await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+        ];
+        for (final result in results) {
+          expect(result.resized, isFalse, reason: '$format');
+          expect(result.convertedToWebp, isTrue, reason: '$format');
+          expect(result.width, 2048, reason: '$format');
+          expect(result.height, 100, reason: '$format');
+        }
+      }
+    });
+
+    test('WebP 変換後も ICC プロファイル（ICCP）を保持する', () async {
+      final profileBytes = Uint8List.fromList(List.generate(128, (i) => i));
+      for (final format in [_TestFormat.jpeg, _TestFormat.png]) {
+        final source = _makeImage(64, 48)
+          ..iccProfile = img.IccProfile(
+            'TestProfile',
+            img.IccProfileCompression.none,
+            Uint8List.fromList(profileBytes),
+          );
+        final input = _encode(format, source);
+        final results = [
+          prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+          await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+        ];
+        for (final result in results) {
+          expect(result.convertedToWebp, isTrue, reason: '$format');
+          final fourccs = _parseWebp(result.bytes)
+              .map((chunk) => chunk.fourcc)
+              .toList();
+          expect(fourccs, contains('ICCP'), reason: '$format');
+
+          final decoded = img.decodeWebP(result.bytes);
+          expect(decoded, isNotNull, reason: '$format');
+          expect(decoded!.iccProfile, isNotNull, reason: '$format');
+          expect(
+            decoded.iccProfile!.data,
+            equals(profileBytes),
+            reason: '$format',
+          );
+        }
+      }
+    });
+  });
+
+  group('prepareImageForUpload スキップ・検証', () {
+    test('2048px 以下の静止画 WebP は convertedToWebp: false で元を返す', () async {
+      final input = _encode(_TestFormat.webp, _makeImage(200, 100));
+      final results = [
+        prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+        await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+      ];
+      for (final result in results) {
+        expect(result.resized, isFalse);
+        expect(result.convertedToWebp, isFalse);
+        expect(identical(result.bytes, input), isTrue);
+        expect(result.width, 200);
+        expect(result.height, 100);
+      }
+    });
+
+    test('2048px 超の WebP は WebP のまま縮小し convertedToWebp: false', () async {
+      final input = _encode(_TestFormat.webp, _makeImage(2100, 1050));
+      final results = [
+        prepareImageForUploadSync(input, convertJpegAndPngToWebp: true),
+        await prepareImageForUpload(input, convertJpegAndPngToWebp: true),
+      ];
+      for (final result in results) {
+        expect(result.resized, isTrue);
+        expect(result.convertedToWebp, isFalse);
+        expect(result.width, 2048);
+        expect(result.height, 1024);
+        _expectFormat(result.bytes, _TestFormat.webp);
+      }
+    });
+
+    test('APNG・アニメーション WebP は convertedToWebp: false で元を返す', () async {
+      final png = _encode(_TestFormat.png, _makeImage(2100, 100));
+      final apng = _insertPngChunkAfterIhdr(png, 'acTL', [
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+      ]);
+      final webp = _encode(_TestFormat.webp, _makeImage(2100, 100));
+      final animatedWebp = _withWebpAnimChunk(webp);
+      final vp8xAnimatedWebp = _withWebpVp8xAnimationFlag(webp, 2100, 100);
+
+      for (final input in [apng, animatedWebp, vp8xAnimatedWebp]) {
+        final sync = prepareImageForUploadSync(
+          input,
+          convertJpegAndPngToWebp: true,
+        );
+        expect(sync.resized, isFalse);
+        expect(sync.convertedToWebp, isFalse);
+        expect(identical(sync.bytes, input), isTrue);
+
+        final asyncResult = await prepareImageForUpload(
+          input,
+          convertJpegAndPngToWebp: true,
+        );
+        expect(asyncResult.resized, isFalse);
+        expect(asyncResult.convertedToWebp, isFalse);
+        expect(identical(asyncResult.bytes, input), isTrue);
+      }
+    });
+
+    test('GIF・未変換 HEIC・非画像・空データは convertedToWebp: false で元を返す', () async {
+      final gif = img.encodeGif(_makeImage(100, 100));
+      final heic = _fixture('sample_with_gps.heic');
+      final text = Uint8List.fromList(utf8.encode('not an image'));
+      final empty = Uint8List(0);
+      final random = Uint8List.fromList(
+        List.generate(64, (i) => (i * 37) & 0xFF),
+      );
+
+      for (final input in [gif, heic, text, empty, random]) {
+        final sync = prepareImageForUploadSync(
+          input,
+          convertJpegAndPngToWebp: true,
+        );
+        expect(sync.resized, isFalse);
+        expect(sync.convertedToWebp, isFalse);
+        expect(identical(sync.bytes, input), isTrue);
+
+        final asyncResult = await prepareImageForUpload(
+          input,
+          convertJpegAndPngToWebp: true,
+        );
+        expect(asyncResult.resized, isFalse);
+        expect(asyncResult.convertedToWebp, isFalse);
+        expect(identical(asyncResult.bytes, input), isTrue);
+      }
+    });
+
+    test('破損データは convertedToWebp: false で元を返し非同期版で警告する', () async {
+      final jpeg = _encode(_TestFormat.jpeg, _makeImage(200, 100));
+      final truncatedJpeg = Uint8List.sublistView(jpeg, 0, jpeg.length ~/ 2);
+      final badJpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, 0x00]);
+      final png = _encode(_TestFormat.png, _makeImage(200, 100));
+      final truncatedPng = Uint8List.sublistView(png, 0, 20);
+      final badIhdrCrc = _corruptPngChunkCrc(png, 'IHDR');
+
+      for (final input in [truncatedJpeg, badJpeg, truncatedPng, badIhdrCrc]) {
+        final sync = prepareImageForUploadSync(
+          input,
+          convertJpegAndPngToWebp: true,
+        );
+        expect(sync.resized, isFalse);
+        expect(sync.convertedToWebp, isFalse);
+        expect(identical(sync.bytes, input), isTrue);
+
+        final warnings = <String>[];
+        final asyncResult = await prepareImageForUpload(
+          input,
+          convertJpegAndPngToWebp: true,
+          onWarning: (message, [error, stackTrace]) {
+            warnings.add(message);
+          },
+        );
+        expect(asyncResult.resized, isFalse);
+        expect(asyncResult.convertedToWebp, isFalse);
+        expect(identical(asyncResult.bytes, input), isTrue);
+        expect(warnings, isNotEmpty);
+      }
+    });
+
+    test('maxPixels 超過時は convertedToWebp: false で元を返し非同期版で警告する', () async {
+      final largeJpeg = _encode(_TestFormat.jpeg, _makeImage(2100, 1050));
+      final smallPng = _encode(_TestFormat.png, _makeImage(100, 100));
+      final cases = <(String, Uint8List, int)>[
+        ('resize and convert', largeJpeg, 1000),
+        ('convert only', smallPng, 10),
+      ];
+      for (final (name, input, maxPixels) in cases) {
+        final sync = prepareImageForUploadSync(
+          input,
+          convertJpegAndPngToWebp: true,
+          maxPixels: maxPixels,
+        );
+        expect(sync.resized, isFalse, reason: name);
+        expect(sync.convertedToWebp, isFalse, reason: name);
+        expect(identical(sync.bytes, input), isTrue, reason: name);
+
+        final warnings = <String>[];
+        final asyncResult = await prepareImageForUpload(
+          input,
+          convertJpegAndPngToWebp: true,
+          maxPixels: maxPixels,
+          onWarning: (message, [error, stackTrace]) {
+            warnings.add(message);
+          },
+        );
+        expect(asyncResult.resized, isFalse, reason: name);
+        expect(asyncResult.convertedToWebp, isFalse, reason: name);
+        expect(identical(asyncResult.bytes, input), isTrue, reason: name);
+        expect(warnings, hasLength(1), reason: name);
+      }
+    });
+
+    test('引数検証と maxDimension: null / 変換なしの即時返却', () async {
+      final png = _encode(_TestFormat.png, _makeImage(100, 100));
+      final nonImage = Uint8List.fromList(utf8.encode('not an image'));
+      for (final input in [png, nonImage]) {
+        expect(
+          () => prepareImageForUploadSync(input, maxDimension: 0),
+          throwsArgumentError,
+        );
+        expect(
+          () => prepareImageForUploadSync(input, maxDimension: -1),
+          throwsArgumentError,
+        );
+        expect(
+          () => prepareImageForUploadSync(input, maxPixels: 0),
+          throwsArgumentError,
+        );
+        expect(
+          () => prepareImageForUploadSync(input, maxPixels: -1),
+          throwsArgumentError,
+        );
+        expect(
+          () => prepareImageForUploadSync(
+            input,
+            maxDimension: null,
+            maxPixels: 0,
+          ),
+          throwsArgumentError,
+        );
+        await expectLater(
+          prepareImageForUpload(input, maxDimension: 0),
+          throwsArgumentError,
+        );
+        await expectLater(
+          prepareImageForUpload(input, maxDimension: -1),
+          throwsArgumentError,
+        );
+        await expectLater(
+          prepareImageForUpload(input, maxPixels: 0),
+          throwsArgumentError,
+        );
+        await expectLater(
+          prepareImageForUpload(input, maxPixels: -1),
+          throwsArgumentError,
+        );
+        await expectLater(
+          prepareImageForUpload(input, maxDimension: null, maxPixels: 0),
+          throwsArgumentError,
+        );
+      }
+
+      final sync = prepareImageForUploadSync(png, maxDimension: null);
+      expect(sync.resized, isFalse);
+      expect(sync.convertedToWebp, isFalse);
+      expect(identical(sync.bytes, png), isTrue);
+      expect(sync.width, isNull);
+      expect(sync.height, isNull);
+
+      final warnings = <String>[];
+      final asyncResult = await prepareImageForUpload(
+        png,
+        maxDimension: null,
+        onWarning: (message, [error, stackTrace]) {
+          warnings.add(message);
+        },
+      );
+      expect(asyncResult.resized, isFalse);
+      expect(asyncResult.convertedToWebp, isFalse);
+      expect(identical(asyncResult.bytes, png), isTrue);
+      expect(asyncResult.width, isNull);
+      expect(asyncResult.height, isNull);
+      expect(warnings, isEmpty);
+    });
+
+    test('変換不要な小画像は元バイト列と正立後の寸法を返す', () async {
+      final input = _encodeWithOrientation(
+        _TestFormat.png,
+        _makeOrientationSource(),
+        6,
+      );
+      final sync = prepareImageForUploadSync(input);
+      expect(sync.resized, isFalse);
+      expect(sync.convertedToWebp, isFalse);
+      expect(identical(sync.bytes, input), isTrue);
+      expect(sync.width, 100);
+      expect(sync.height, 200);
+
+      final asyncResult = await prepareImageForUpload(input);
+      expect(asyncResult.resized, isFalse);
+      expect(asyncResult.convertedToWebp, isFalse);
+      expect(identical(asyncResult.bytes, input), isTrue);
+      expect(asyncResult.width, 100);
+      expect(asyncResult.height, 200);
+    });
+
+    test('同期版で変換なし・リサイズのみは resized: true, convertedToWebp: false', () {
+      for (final format in [_TestFormat.jpeg, _TestFormat.png]) {
+        final input = _encode(format, _makeImage(2100, 1050));
+        final result = prepareImageForUploadSync(
+          input,
+          convertJpegAndPngToWebp: false,
+        );
+        expect(result.resized, isTrue, reason: '$format');
+        expect(result.convertedToWebp, isFalse, reason: '$format');
+        expect(result.width, 2048, reason: '$format');
+        expect(result.height, 1024, reason: '$format');
+        _expectFormat(result.bytes, format);
+      }
+
+      final webp = _encode(_TestFormat.webp, _makeImage(200, 100));
+      final unchanged = prepareImageForUploadSync(
+        webp,
+        maxDimension: null,
+        convertJpegAndPngToWebp: false,
+      );
+      expect(unchanged.resized, isFalse);
+      expect(unchanged.convertedToWebp, isFalse);
+      expect(identical(unchanged.bytes, webp), isTrue);
+    });
+
+    test('警告文言は指定したリサイズ・WebP 変換に応じて変わる', () async {
+      final corruptPng = Uint8List.sublistView(
+        _encode(_TestFormat.png, _makeImage(200, 100)),
+        0,
+        20,
+      );
+
+      // リサイズのみ: WebP に言及しない
+      final resizeCorruptWarnings = <String>[];
+      await prepareImageForUpload(
+        corruptPng,
+        convertJpegAndPngToWebp: false,
+        onWarning: (message, [error, stackTrace]) {
+          resizeCorruptWarnings.add(message);
+        },
+      );
+      expect(resizeCorruptWarnings, hasLength(1));
+      expect(resizeCorruptWarnings.single, contains('リサイズ'));
+      expect(resizeCorruptWarnings.single, isNot(contains('WebP')));
+
+      final resizeMaxPixelsWarnings = <String>[];
+      await prepareImageForUpload(
+        _encode(_TestFormat.png, _makeImage(2100, 100)),
+        convertJpegAndPngToWebp: false,
+        maxPixels: 1000,
+        onWarning: (message, [error, stackTrace]) {
+          resizeMaxPixelsWarnings.add(message);
+        },
+      );
+      expect(resizeMaxPixelsWarnings, hasLength(1));
+      expect(resizeMaxPixelsWarnings.single, contains('リサイズ'));
+      expect(resizeMaxPixelsWarnings.single, isNot(contains('WebP')));
+
+      // 変換のみ: リサイズに言及しない
+      final convertMaxPixelsWarnings = <String>[];
+      await prepareImageForUpload(
+        _encode(_TestFormat.png, _makeImage(100, 100)),
+        maxDimension: null,
+        convertJpegAndPngToWebp: true,
+        maxPixels: 10,
+        onWarning: (message, [error, stackTrace]) {
+          convertMaxPixelsWarnings.add(message);
+        },
+      );
+      expect(convertMaxPixelsWarnings, hasLength(1));
+      expect(convertMaxPixelsWarnings.single, contains('WebP 変換'));
+      expect(convertMaxPixelsWarnings.single, isNot(contains('リサイズ')));
+
+      // 両方: 両方に言及
+      final bothWarnings = <String>[];
+      await prepareImageForUpload(
+        corruptPng,
+        convertJpegAndPngToWebp: true,
+        onWarning: (message, [error, stackTrace]) {
+          bothWarnings.add(message);
+        },
+      );
+      expect(bothWarnings, hasLength(1));
+      expect(bothWarnings.single, contains('WebP 変換'));
+      expect(bothWarnings.single, contains('リサイズ'));
+    });
+  });
+
+  group('replaceExtensionWithWebp', () {
+    test('拡張子を .webp に置き換える', () {
+      expect(replaceExtensionWithWebp('photo.JPG'), 'photo.webp');
+      expect(replaceExtensionWithWebp('photo.jpeg'), 'photo.webp');
+      expect(replaceExtensionWithWebp('photo.png'), 'photo.webp');
+      expect(replaceExtensionWithWebp('dir/a.b.heif'), 'dir/a.b.webp');
+      expect(replaceExtensionWithWebp('noext'), 'noext.webp');
+      expect(replaceExtensionWithWebp('archive.tar.png'), 'archive.tar.webp');
+      expect(
+        replaceExtensionWithWebp('dir.with.dot/photo'),
+        'dir.with.dot/photo.webp',
+      );
+      expect(
+        replaceExtensionWithWebp(r'dir.with.dot\photo.jpg'),
+        r'dir.with.dot\photo.webp',
+      );
+      expect(replaceExtensionWithWebp('.hidden'), '.hidden.webp');
+      expect(replaceExtensionWithWebp('dir/.hidden'), 'dir/.hidden.webp');
+      expect(replaceExtensionWithWebp('.hidden.png'), '.hidden.webp');
+      expect(replaceExtensionWithWebp('..hidden'), '..hidden.webp');
+      expect(replaceExtensionWithWebp('dir/..hidden'), 'dir/..hidden.webp');
+      expect(replaceExtensionWithWebp('..hidden.png'), '..hidden.webp');
+      expect(replaceExtensionWithWebp('...hidden.png'), '...hidden.webp');
+      expect(replaceExtensionWithWebp('photo.'), 'photo.webp');
+      expect(replaceExtensionWithWebp('dir/photo.'), 'dir/photo.webp');
+      expect(
+        replaceExtensionWithWebp('dir.with.dot/photo'),
+        'dir.with.dot/photo.webp',
+      );
+      expect(replaceExtensionWithWebp('noext'), 'noext.webp');
+      expect(replaceExtensionWithWebp('photo.JPG'), 'photo.webp');
+      expect(
+        replaceExtensionWithWebp(r'dir\.hidden\photo.PNG'),
+        r'dir\.hidden\photo.webp',
+      );
+      expect(replaceExtensionWithWebp(r'dir\photo.'), r'dir\photo.webp');
+      expect(replaceExtensionWithWebp(r'dir\.hidden'), r'dir\.hidden.webp');
+    });
+  });
 }
