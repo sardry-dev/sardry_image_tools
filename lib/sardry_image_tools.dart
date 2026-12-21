@@ -4,6 +4,14 @@ export 'src/attachment_preprocessor.dart'
     show PreparedAttachment, RawAttachment, prepareAttachments;
 export 'src/heic_converter.dart'
     show HeicToJpegConverter, OsHeicToJpegConverter;
+export 'src/image_resize.dart'
+    show
+        ResizeResult,
+        kDefaultMaxImageDimension,
+        kDefaultMaxResizePixels,
+        kDefaultResizeJpegQuality,
+        resizeImageIfExceeds,
+        resizeImageIfExceedsSync;
 export 'src/image_tools.dart'
     show
         SanitizeResult,
