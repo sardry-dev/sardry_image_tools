@@ -564,4 +564,136 @@ void main() {
       expect(warnings.single.message, isNot(contains('photo.heic')));
     });
   });
+
+  group('TIFF / SVG の前処理', () {
+    test('正常な TIFF / SVG はダイアログなしでメタデータを除去する', () async {
+      final tiff = img.encodeTiff(img.Image(width: 2, height: 2));
+      final svg = Uint8List.fromList(
+        utf8.encode(
+          '<svg xmlns="http://www.w3.org/2000/svg">'
+          '<title>Secret Title</title>'
+          '<!-- secret comment -->'
+          '<rect width="1" height="1"/>'
+          '</svg>',
+        ),
+      );
+      var confirmCalls = 0;
+      var warningCalls = 0;
+      final prepared = await prepareAttachments(
+        [RawAttachment('photo.tiff', tiff), RawAttachment('drawing.svg', svg)],
+        heicConverter: (bytes, {int quality = 90}) async => null,
+        confirmUnconvertedHeic: (names, {required hasOtherFiles}) async =>
+            fail('confirmUnconvertedHeic should not be called'),
+        confirmMetadataStripFailed: (names, {required hasOtherFiles}) async {
+          confirmCalls++;
+          return false;
+        },
+        onWarning: (message, [error, stackTrace]) {
+          warningCalls++;
+        },
+      );
+
+      expect(confirmCalls, 0);
+      expect(warningCalls, 0);
+      expect(prepared.map((f) => f.name), ['photo.tiff', 'drawing.svg']);
+      expect(prepared[0].bytes, isNot(tiff));
+      final decoded = img.decodeTiff(prepared[0].bytes);
+      expect(decoded, isNotNull);
+      expect(decoded!.width, 2);
+      expect(decoded.height, 2);
+      final svgOutput = utf8.decode(prepared[1].bytes);
+      expect(svgOutput, isNot(contains('Secret Title')));
+      expect(svgOutput, isNot(contains('secret comment')));
+      expect(svgOutput, contains('<rect width="1" height="1"/>'));
+    });
+
+    test(
+      '破損 TIFF / SVG と RAW(DNG/CR2) は confirmMetadataStripFailed を呼ぶ',
+      () async {
+        final brokenTiff = Uint8List.fromList([
+          0x49,
+          0x49,
+          0x2A,
+          0x00,
+          0xFF,
+          0xFF,
+          0xFF,
+          0xFF,
+        ]);
+        final brokenSvg = Uint8List.fromList(utf8.encode('<svg><g></svg>'));
+        final dng = Uint8List.fromList([
+          0x49,
+          0x49,
+          0x2A,
+          0x00,
+          0x08,
+          0x00,
+          0x00,
+          0x00,
+          0x01,
+          0x00,
+          0x12,
+          0xC6,
+          0x01,
+          0x00,
+          0x04,
+          0x00,
+          0x00,
+          0x00,
+          0x01,
+          0x04,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+        ]);
+        final cr2 = Uint8List.fromList([
+          0x49,
+          0x49,
+          0x2A,
+          0x00,
+          0x10,
+          0x00,
+          0x00,
+          0x00,
+          0x43,
+          0x52,
+          0x02,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+          0x00,
+        ]);
+        final confirmCalls = <_ConfirmCall>[];
+        final prepared = await prepareAttachments(
+          [
+            RawAttachment('broken.tiff', brokenTiff),
+            RawAttachment('broken.svg', brokenSvg),
+            RawAttachment('raw.dng', dng),
+            RawAttachment('raw.cr2', cr2),
+          ],
+          heicConverter: (bytes, {int quality = 90}) async => null,
+          confirmUnconvertedHeic: (names, {required hasOtherFiles}) async =>
+              fail('confirmUnconvertedHeic should not be called'),
+          confirmMetadataStripFailed: (names, {required hasOtherFiles}) async {
+            confirmCalls.add(_ConfirmCall(names, hasOtherFiles));
+            return false;
+          },
+        );
+
+        expect(confirmCalls, hasLength(1));
+        expect(confirmCalls.single.names, [
+          'broken.tiff',
+          'broken.svg',
+          'raw.dng',
+          'raw.cr2',
+        ]);
+        expect(confirmCalls.single.hasOtherFiles, isFalse);
+        expect(prepared, isEmpty);
+      },
+    );
+  });
 }

@@ -2,8 +2,11 @@
 //
 // 回転情報（EXIF Orientation の 2..8）だけは最小限の EXIF として残し、
 // 色再現用の ICC プロファイルやアニメーション用チャンクは保持する。
+// TIFF は IFD をホワイトリストで再構成し、SVG は XML をトークナイズして
+// メタデータ要素・属性・コメントを除去する（埋め込み Data URI も再帰処理）。
 // Widgets / Material / dart:io には依存しない。
 
+import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -12,6 +15,8 @@ part 'exif.dart';
 part 'heic.dart';
 part 'jpeg.dart';
 part 'png.dart';
+part 'svg.dart';
+part 'tiff.dart';
 part 'webp.dart';
 
 /// メタデータ除去の結果。
@@ -27,9 +32,13 @@ class SanitizeResult {
 
 /// 同期版のメタデータ除去。対応外のデータはそのまま返す。
 ///
-/// JPEG / PNG / WebP の解析に失敗した場合は元のバイト列を返し、
+/// JPEG / PNG / WebP / TIFF / SVG の解析に失敗した場合は元のバイト列を返し、
 /// [SanitizeResult.failed] を `true` にする。
-SanitizeResult stripImageMetadataKeepingOrientationWithResult(Uint8List bytes) {
+SanitizeResult stripImageMetadataKeepingOrientationWithResult(
+  Uint8List bytes,
+) => _stripImageMetadataWithDepth(bytes, 0);
+
+SanitizeResult _stripImageMetadataWithDepth(Uint8List bytes, int depth) {
   try {
     if (_hasPrefix(bytes, _jpegMagic)) {
       return SanitizeResult(_sanitizeJpeg(bytes), failed: false);
@@ -39,6 +48,15 @@ SanitizeResult stripImageMetadataKeepingOrientationWithResult(Uint8List bytes) {
     }
     if (_isWebp(bytes)) {
       return SanitizeResult(_sanitizeWebp(bytes), failed: false);
+    }
+    if (_isTiff(bytes)) {
+      return SanitizeResult(_sanitizeTiff(bytes), failed: false);
+    }
+    if (_isSvg(bytes)) {
+      if (depth > _maxSvgEmbeddedDepth) {
+        throw const FormatException('SVG recursion depth exceeded');
+      }
+      return SanitizeResult(_sanitizeSvg(bytes, depth), failed: false);
     }
     return SanitizeResult(bytes, failed: false);
   } on Object {
@@ -71,4 +89,6 @@ Future<Uint8List> sanitizeImageMetadata(Uint8List bytes) async =>
 bool _isSupportedImage(Uint8List bytes) =>
     _hasPrefix(bytes, _jpegMagic) ||
     _hasPrefix(bytes, _pngMagic) ||
-    _isWebp(bytes);
+    _isWebp(bytes) ||
+    _isTiff(bytes) ||
+    _isSvg(bytes);
