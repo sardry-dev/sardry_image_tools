@@ -50,15 +50,17 @@ iOS のネイティブ実装は未提供です。iOS では `OsHeicToJpegConvert
       Photoshop IRB / MakerNote / テキスト系タグを除去します。Orientation と ICC
       プロファイルは保持し、縮小サムネイル IFD は除外します。BigTIFF やカメラ RAW
       （CR2 / DNG / SubIFDs）、旧式 JPEG 圧縮（Compression=6）等は失敗扱いです。
-    - SVG は軽量 XML トークナイザで `<metadata>` / `rdf:RDF` / `sodipodi:namedview` /
-      Illustrator メタデータ / `<title>` / `<desc>` / コメント / `inkscape:*`・
-      `sodipodi:*` 等の属性を名前空間 URI も考慮して除去し、描画要素は保持します。
+    - SVG は package:xml ベースの XML パーサで解析し、`<metadata>` / `rdf:RDF` /
+      `sodipodi:namedview` / Illustrator メタデータ / `<title>` / `<desc>` /
+      コメント / `inkscape:*`・`sodipodi:*` 等の属性を名前空間 URI も考慮して除去し、
+      描画要素は保持します。
       `href` / `xlink:href`（XLink 名前空間に束縛された任意のプレフィックスを含む）の
       Data URI は Base64（パーセントエンコード・base64url・非パディングを含む）と
       パーセントエンコード/非 Base64（`data:image/svg+xml,...` 等）の両方に対応し、
       埋め込まれた JPEG / PNG / WebP / TIFF / SVG も再帰的にメタデータ除去します
       （再帰深度・要素ネスト深度の上限あり）。UTF-8 以外の XML 宣言や
-      UTF-16 / UTF-32 の BOM を持つ SVG は失敗扱いとし、元のバイト列を返します。
+      UTF-16 / UTF-32（BOM の有無を問わず）の SVG は失敗扱いとし、元のバイト列を
+      返します。
     - 非対応データは `failed: false` で元のバイト列を返し、対応画像の解析に失敗した
       場合は `failed: true` で元のバイト列を返します。
 - `stripImageMetadataKeepingOrientation(Uint8List bytes)`

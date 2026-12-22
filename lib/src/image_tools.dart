@@ -2,13 +2,16 @@
 //
 // 回転情報（EXIF Orientation の 2..8）だけは最小限の EXIF として残し、
 // 色再現用の ICC プロファイルやアニメーション用チャンクは保持する。
-// TIFF は IFD をホワイトリストで再構成し、SVG は XML をトークナイズして
+// TIFF は IFD をホワイトリストで再構成し、SVG は package:xml で XML を解析して
 // メタデータ要素・属性・コメントを除去する（埋め込み Data URI も再帰処理）。
 // Widgets / Material / dart:io には依存しない。
 
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:typed_data';
+
+import 'package:xml/xml.dart';
+import 'package:xml/xml_events.dart';
 
 part 'bytes.dart';
 part 'exif.dart';
