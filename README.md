@@ -49,13 +49,15 @@ iOS のネイティブ実装は未提供です。iOS では `OsHeicToJpegConvert
       を IFD ホワイトリスト方式で新規バッファに再構成し、EXIF / GPS / XMP / IPTC /
       Photoshop IRB / MakerNote / テキスト系タグを除去します。Orientation と ICC
       プロファイルは保持し、縮小サムネイル IFD は除外します。BigTIFF やカメラ RAW
-      （CR2 / DNG / SubIFDs）、旧式 JPEG 圧縮（Compression=6）等は失敗扱いです。
-    - SVG は package:xml ベースの XML パーサで解析し、`<metadata>` / `rdf:RDF` /
+      （CR2 / DNG / SubIFDs）、JPEG 圧縮（Compression=6/7・JPEGTables）等は失敗扱いです。
+    - SVG は package:xml ベースの XML パーサで解析し、DOCTYPE 内部サブセットの
+      一般実体宣言（外部実体を除く）を解決した上で、`<metadata>` / `rdf:RDF` /
       `sodipodi:namedview` / Illustrator メタデータ / `<title>` / `<desc>` /
       コメント / `inkscape:*`・`sodipodi:*` 等の属性を名前空間 URI も考慮して除去し、
       描画要素は保持します。
-      `href` / `xlink:href`（XLink 名前空間に束縛された任意のプレフィックスを含む）の
-      Data URI は Base64（パーセントエンコード・base64url・非パディングを含む）と
+      `href` / `xlink:href`（XLink 名前空間に束縛された任意のプレフィックスを含む）
+      および `style` 属性・`<style>` 要素内の `url(data:...)` の Data URI は
+      Base64（パーセントエンコード・base64url・非パディングを含む）と
       パーセントエンコード/非 Base64（`data:image/svg+xml,...` 等）の両方に対応し、
       埋め込まれた JPEG / PNG / WebP / TIFF / SVG も再帰的にメタデータ除去します
       （再帰深度・要素ネスト深度の上限あり）。UTF-8 以外の XML 宣言や

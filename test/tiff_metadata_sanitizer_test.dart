@@ -487,44 +487,55 @@ void main() {
       }
     }
 
-    test(
-      'BigTIFF / CR2 / DNG / SubIFDs / Compression=6 / JPEGInterchange は失敗する',
-      () {
-        _fail(_hex('49 49 2B 00 08 00 00 00 00 00 00 00 00 00 00 00'));
-        _fail(_hex('4D 4D 00 2B 00 00 00 00 00 00 00 00 00 00 00 00'));
-        final cr2 = simpleTiff();
-        cr2.setRange(8, 12, const [0x43, 0x52, 0x02, 0x00]);
-        _fail(cr2);
-        _fail(
-          simpleTiff(
-            tags: [
-              _bytes(0xC612, 1, [1, 4, 0, 0]),
-            ],
-          ),
-        );
-        _fail(
-          simpleTiff(
-            tags: [
-              _long(0x014A, [0], true),
-            ],
-          ),
-        );
-        _fail(
-          simpleTiff(
-            tags: [
-              _short(0x0103, [6], true),
-            ],
-          ),
-        );
-        _fail(
-          simpleTiff(
-            tags: [
-              _long(0x0201, [0], true),
-            ],
-          ),
-        );
-      },
-    );
+    test('BigTIFF / CR2 / DNG / SubIFDs / Compression=6・7 / JPEGInterchange・JPEGTables は失敗する', () {
+      _fail(_hex('49 49 2B 00 08 00 00 00 00 00 00 00 00 00 00 00'));
+      _fail(_hex('4D 4D 00 2B 00 00 00 00 00 00 00 00 00 00 00 00'));
+      final cr2 = simpleTiff();
+      cr2.setRange(8, 12, const [0x43, 0x52, 0x02, 0x00]);
+      _fail(cr2);
+      _fail(
+        simpleTiff(
+          tags: [
+            _bytes(0xC612, 1, [1, 4, 0, 0]),
+          ],
+        ),
+      );
+      _fail(
+        simpleTiff(
+          tags: [
+            _long(0x014A, [0], true),
+          ],
+        ),
+      );
+      _fail(
+        simpleTiff(
+          tags: [
+            _short(0x0103, [6], true),
+          ],
+        ),
+      );
+      _fail(
+        simpleTiff(
+          tags: [
+            _short(0x0103, [7], true),
+          ],
+        ),
+      );
+      _fail(
+        simpleTiff(
+          tags: [
+            _long(0x0201, [0], true),
+          ],
+        ),
+      );
+      _fail(
+        simpleTiff(
+          tags: [
+            _bytes(0x015B, 7, [0xFF, 0xD8, 0xFF, 0xD9]),
+          ],
+        ),
+      );
+    });
     test('画素オフセット欠落・境界外・重複・部分重複・メタデータ重複は失敗する', () {
       _fail(simpleTiff(pixels: false));
       final oob = simpleTiff();

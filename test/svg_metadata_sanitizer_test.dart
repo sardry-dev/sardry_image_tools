@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sardry_image_tools/sardry_image_tools.dart';
+import 'package:xml/xml.dart';
 
 Uint8List _fixture(String name) =>
     File('test/fixtures/$name').readAsBytesSync();
@@ -183,6 +184,87 @@ void main() {
         '<?xml version="1.0" encoding="UTF-8"?>|<!DOCTYPE svg|<![CDATA[.a { fill: red; } <metadata>not real</metadata>]]>|<rect width="5" height="5"/>',
       );
       _expectNoTokens(output, 'remove me|Secret Doctype');
+    });
+    test('Illustrator の DOCTYPE 内部実体名前空間を解決して除去し外部実体は解決しない', () {
+      final output = _okSvg(
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [\n'
+        '  <!ENTITY ns_ai "http://ns.adobe.com/AdobeIllustrator/10.0/">\n'
+        '  <!ENTITY ns_sfw "http://ns.adobe.com/SaveForWeb/1.0/">\n'
+        '  <!ENTITY ext SYSTEM "file:///etc/passwd">\n'
+        ']>\n'
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:i="&ns_ai;" xmlns:sfw="&ns_sfw;">'
+        '<sfw:slices>Secret Slice</sfw:slices>'
+        '<i:pgf>Secret PGF</i:pgf>'
+        '<g i:extraneous="self"><rect width="4" height="5" fill="green"/></g>'
+        '<text>&ext;</text>'
+        '</svg>',
+      );
+      _expectNoTokens(
+        output,
+        'Secret Slice|Secret PGF|xmlns:i|xmlns:sfw|&amp;ns_ai;|i:extraneous',
+      );
+      _expectContains(
+        output,
+        '<g><rect width="4" height="5" fill="green"/></g>',
+      );
+      final doc = XmlDocument.parse(output);
+      expect(doc.rootElement.localName, 'svg');
+      expect(doc.findAllElements('text').single.innerText, '&ext;');
+    });
+    test('style 属性と <style> 要素内の Data URI 画像を再帰除去し破損時は失敗する', () {
+      final jpeg = _fixture('sample_exif_gps_orient6.jpg');
+      final expectedJpeg = stripImageMetadataKeepingOrientation(jpeg);
+      final encoded = base64.encode(jpeg);
+      final output = _okSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<style>.a { background: url("data:image/jpeg;base64,$encoded"); }</style>'
+        '<style><![CDATA[.b { background: url(data:image/jpeg;base64,$encoded); }]]></style>'
+        '<rect style="background-image:url(\'data:image/jpeg;base64,$encoded\')" width="2" height="2"/>'
+        '</svg>',
+      );
+      final matches = RegExp(r'data:image/jpeg;base64,([A-Za-z0-9+/=]+)')
+          .allMatches(output)
+          .toList();
+      expect(matches, hasLength(3));
+      for (final match in matches) {
+        final decoded = base64.decode(match.group(1)!);
+        expect(decoded, expectedJpeg);
+        expect(
+          latin1.decode(decoded, allowInvalid: true),
+          isNot(contains('SardryCam')),
+        );
+      }
+      _failSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<rect style="background:url(data:image/jpeg;base64,@@@)"/>'
+        '</svg>',
+      );
+      _failSvg(
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<style>.a { background: url(data:image/jpeg;base64,@@@); }</style>'
+        '</svg>',
+      );
+    });
+    test('テキスト実体・非 ASCII・入れ子要素・処理命令を再直列化して XML 再パースできる', () {
+      final output = _okSvg(
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<?xml-stylesheet type="text/css" href="a.css"?>'
+        '<svg xmlns="http://www.w3.org/2000/svg">'
+        '<!-- drop --><metadata>Secret</metadata>'
+        '<g id="outer"><g id="inner"><text>Tom &amp; Jerry &lt; 3 日本語</text></g></g>'
+        '</svg>',
+      );
+      _expectNoTokens(output, 'drop|Secret|<metadata');
+      _expectContains(
+        output,
+        '<?xml-stylesheet type="text/css" href="a.css"?>|Tom &amp; Jerry &lt; 3 日本語|</g></g>',
+      );
+      final doc = XmlDocument.parse(output);
+      expect(
+        doc.findAllElements('text').single.innerText,
+        'Tom & Jerry < 3 日本語',
+      );
     });
     test('非 UTF-8 宣言や UTF-16/UTF-32 BOM の SVG は失敗し元バイトを返す', () {
       const body = '<svg><metadata>Secret Non UTF8</metadata></svg>';

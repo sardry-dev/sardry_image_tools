@@ -128,6 +128,7 @@ bool _isMetadataNamespaceUri(String? uri) {
       n == 'http://creativecommons.org/ns#' ||
       n == 'adobe:ns:meta/' ||
       n.startsWith('http://ns.adobe.com/xap/1.0/') ||
+      n.startsWith('http://ns.adobe.com/SaveForWeb/') ||
       n.contains('AdobeIllustrator');
 }
 
@@ -161,6 +162,61 @@ bool _isSvgHrefAttribute(XmlEventAttribute a) =>
 
 final _invalidPercentPattern = RegExp(r'%(?![0-9a-fA-F]{2})');
 final _svgWhitespacePattern = RegExp(r'\s+');
+final _xmlCommentPattern = RegExp(r'<!--[\s\S]*?-->');
+final _internalEntityPattern = RegExp(
+  r'''<!ENTITY\s+([A-Za-z_][\w.-]*)\s+(?:"([^"&]*)"|'([^'&]*)')\s*>''',
+);
+final _cssDataUrlPattern = RegExp(
+  r'''url\(\s*(?:"(data:[^"]*)"|'(data:[^']*)'|(data:[^)\s]+))\s*\)''',
+  caseSensitive: false,
+);
+
+const _maxInternalEntities = 64;
+const _maxInternalEntityLength = 2048;
+
+XmlEntityMapping _buildSvgEntityMapping(String text) {
+  if (!text.contains('<!ENTITY')) return defaultEntityMapping;
+  String? subset;
+  for (final event in parseEvents(text)) {
+    if (event is XmlDoctypeEvent) {
+      subset = event.internalSubset;
+      break;
+    }
+    if (event is XmlStartElementEvent) break;
+  }
+  if (subset == null || !subset.contains('<!ENTITY')) {
+    return defaultEntityMapping;
+  }
+  final cleaned = subset.replaceAll(_xmlCommentPattern, '');
+  final custom = <String, String>{};
+  for (final m in _internalEntityPattern.allMatches(cleaned)) {
+    if (custom.length >= _maxInternalEntities) break;
+    final name = m.group(1)!;
+    final value = m.group(2) ?? m.group(3)!;
+    if (value.length <= _maxInternalEntityLength) {
+      custom.putIfAbsent(name, () => value);
+    }
+  }
+  if (custom.isEmpty) return defaultEntityMapping;
+  return XmlDefaultEntityMapping({
+    ...const XmlDefaultEntityMapping.xml().entities,
+    ...custom,
+  });
+}
+
+String _sanitizeSvgCss(String css, int depth) {
+  if (!css.toLowerCase().contains('data:')) return css;
+  return css.replaceAllMapped(_cssDataUrlPattern, (m) {
+    final dq = m.group(1);
+    final sq = m.group(2);
+    final raw = m.group(3);
+    final uri = dq ?? sq ?? raw!;
+    final sanitized = _sanitizeSvgDataUri(uri, depth);
+    if (dq != null) return 'url("$sanitized")';
+    if (sq != null) return "url('$sanitized')";
+    return 'url($sanitized)';
+  });
+}
 
 String _sanitizeSvgDataUri(String value, int depth) {
   final s = value.trim();
@@ -222,10 +278,13 @@ Uint8List _sanitizeSvg(Uint8List bytes, int depth) {
   var text = utf8.decode(bytes);
   if (text.startsWith('\uFEFF')) text = text.substring(1);
   final out = StringBuffer();
-  final stack = <bool>[];
-  bool insideRemoved() => stack.isNotEmpty && stack.last;
+  final stack = <({bool removed, bool isStyle})>[];
+  var styleDepth = 0;
+  bool insideRemoved() => stack.isNotEmpty && stack.last.removed;
+  final entityMapping = _buildSvgEntityMapping(text);
   final events = parseEvents(
     text,
+    entityMapping: entityMapping,
     withNamespace: true,
     validateDocument: true,
     validateNesting: true,
@@ -242,27 +301,59 @@ Uint8List _sanitizeSvg(Uint8List bytes, int depth) {
       case XmlProcessingEvent():
         if (event.target.toLowerCase() == 'xml') throw _invalidXmlDeclaration;
         if (!insideRemoved()) out.write(event);
-      case XmlDoctypeEvent() || XmlCDATAEvent() || XmlTextEvent():
+      case XmlDoctypeEvent():
         if (!insideRemoved()) out.write(event);
+      case XmlCDATAEvent():
+        if (!insideRemoved()) {
+          if (styleDepth > 0) {
+            out.write('<![CDATA[${_sanitizeSvgCss(event.value, depth)}]]>');
+          } else {
+            out.write(event);
+          }
+        }
+      case XmlTextEvent():
+        if (!insideRemoved()) {
+          if (styleDepth > 0) {
+            out.write(
+              defaultEntityMapping.encodeText(
+                _sanitizeSvgCss(event.value, depth),
+              ),
+            );
+          } else {
+            out.write(event);
+          }
+        }
       case XmlCommentEvent():
         break;
       case XmlStartElementEvent():
         if (stack.length >= _maxSvgElementDepth) throw _svgNestingError;
         final removed = insideRemoved() || _isRemovedSvgElement(event);
+        final isStyle = !removed && event.localName == 'style';
         if (!removed) {
           out.write('<${event.name}');
           for (final attr in event.attributes) {
             if (_isRemovedSvgAttribute(attr)) continue;
-            final value = _isSvgHrefAttribute(attr)
-                ? _sanitizeSvgDataUri(attr.value, depth)
-                : attr.value;
+            final String value;
+            if (_isSvgHrefAttribute(attr)) {
+              value = _sanitizeSvgDataUri(attr.value, depth);
+            } else if (attr.localName == 'style' &&
+                attr.namespacePrefix == null) {
+              value = _sanitizeSvgCss(attr.value, depth);
+            } else {
+              value = attr.value;
+            }
             _writeSvgAttribute(out, attr, value);
           }
           out.write(event.isSelfClosing ? '/>' : '>');
         }
-        if (!event.isSelfClosing) stack.add(removed);
+        if (!event.isSelfClosing) {
+          stack.add((removed: removed, isStyle: isStyle));
+          if (isStyle) styleDepth++;
+        }
       case XmlEndElementEvent():
-        if (!stack.removeLast()) out.write(event);
+        final frame = stack.removeLast();
+        if (frame.isStyle) styleDepth--;
+        if (!frame.removed) out.write(event);
     }
   }
   if (stack.isNotEmpty) throw const FormatException('unclosed SVG element');

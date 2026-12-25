@@ -48,7 +48,6 @@ const _tiffWhitelist = <int>{
   0x0154, // SMinSampleValue
   0x0155, // SMaxSampleValue
   0x0156, // TransferRange
-  0x015B, // JPEGTables
   0x0211, // YCbCrCoefficients
   0x0212, // YCbCrSubSampling
   0x0213, // YCbCrPositioning
@@ -252,13 +251,12 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
     if (entryMap.containsKey(0xC612) || entryMap.containsKey(0x014A)) {
       throw const FormatException('camera RAW TIFF is not supported');
     }
-    if (entryMap.containsKey(0x0201)) {
-      throw const FormatException('old-style JPEG TIFF is not supported');
+    if (entryMap.containsKey(0x0201) || entryMap.containsKey(0x015B)) {
+      throw const FormatException('JPEG TIFF is not supported');
     }
-    if (_tiffScalar(entryMap, 0x0103, bigEndian) == 6) {
-      throw const FormatException(
-        'old-style JPEG compression is not supported',
-      );
+    final compression = _tiffScalar(entryMap, 0x0103, bigEndian);
+    if (compression == 6 || compression == 7) {
+      throw const FormatException('JPEG compression TIFF is not supported');
     }
     final newSubfileType = _tiffScalar(entryMap, 0x00FE, bigEndian);
     final subfileType = _tiffScalar(entryMap, 0x00FF, bigEndian);
