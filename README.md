@@ -59,7 +59,7 @@ iOS のネイティブ実装は未提供です。iOS では `OsHeicToJpegConvert
       パーセントエンコード/非 Base64（`data:image/svg+xml,...` 等）の両方に対応し、
       埋め込まれた JPEG / PNG / WebP / TIFF / SVG も再帰的にメタデータ除去します
       （再帰深度・要素ネスト深度の上限あり）。UTF-8 以外の XML 宣言や
-      UTF-16 / UTF-32（BOM の有無を問わず）の SVG は失敗扱いとし、元のバイト列を
+      UTF-16 / UTF-32 BOM 付きの SVG は失敗扱いとし、元のバイト列を
       返します。
     - 非対応データは `failed: false` で元のバイト列を返し、対応画像の解析に失敗した
       場合は `failed: true` で元のバイト列を返します。

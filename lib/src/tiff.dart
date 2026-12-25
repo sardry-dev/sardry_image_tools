@@ -55,47 +55,26 @@ const _tiffWhitelist = <int>{
   0x0214, // ReferenceBlackWhite
   0x8773, // InterColorProfile (ICC)
 };
-
-const _tiffTypeSizes = <int, int>{
-  1: 1, // BYTE
-  2: 1, // ASCII
-  3: 2, // SHORT
-  4: 4, // LONG
-  5: 8, // RATIONAL
-  6: 1, // SBYTE
-  7: 1, // UNDEFINED
-  8: 2, // SSHORT
-  9: 4, // SLONG
-  10: 8, // SRATIONAL
-  11: 4, // FLOAT
-  12: 8, // DOUBLE
-  13: 4, // IFD
-};
-
-const _maxTiffPages = 256;
-const _maxTiffEntriesPerIfd = 1024;
+const _tiffPixelTags = {0x0111, 0x0117, 0x0144, 0x0145};
+const _tiffTypeSizes = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
+const _maxTiffPages = 256, _maxTiffEntriesPerIfd = 1024;
 
 class _RawTiffEntry {
   _RawTiffEntry(
     this.tag,
     this.type,
     this.count,
-    this.valueBytes, {
+    this.valueBytes, [
     this.sourceOffset,
-  });
-
-  final int tag;
-  final int type;
-  final int count;
+  ]);
+  final int tag, type, count;
   final Uint8List valueBytes;
   final int? sourceOffset;
 }
 
 class _TiffPixelBlock {
   _TiffPixelBlock(this.sourceOffset, this.length);
-
-  final int sourceOffset;
-  final int length;
+  final int sourceOffset, length;
   int newOffset = 0;
 }
 
@@ -107,96 +86,50 @@ class _TiffOutEntry {
     this.rawBytes, {
     this.valueKey,
   }) : longValues = null;
-
   _TiffOutEntry.longList(this.tag, this.count)
     : type = 4,
       rawBytes = null,
       longValues = List<int>.filled(count, 0),
       valueKey = null;
-
-  final int tag;
-  final int type;
-  final int count;
+  final int tag, type, count;
   final Uint8List? rawBytes;
   final List<int>? longValues;
   final String? valueKey;
   int? dataOffset;
-
   int get byteLength =>
       longValues != null ? longValues!.length * 4 : rawBytes!.length;
 }
 
 class _TiffRange {
   _TiffRange(this.start, this.end);
-
-  final int start;
-  final int end;
+  final int start, end;
 }
 
-bool _tiffRangeOverlaps(int start, int end, List<_TiffRange> mergedRanges) {
-  var low = 0;
-  var high = mergedRanges.length - 1;
-  while (low <= high) {
-    final mid = (low + high) >> 1;
-    final range = mergedRanges[mid];
-    if (end <= range.start) {
-      high = mid - 1;
-    } else if (start >= range.end) {
-      low = mid + 1;
-    } else {
-      return true;
-    }
-  }
-  return false;
-}
-
-List<_TiffRange> _mergeTiffRanges(List<_TiffRange> ranges) {
-  ranges.sort((a, b) {
-    final byStart = a.start.compareTo(b.start);
-    return byStart != 0 ? byStart : a.end.compareTo(b.end);
-  });
-  final merged = <_TiffRange>[];
-  for (final range in ranges) {
-    if (merged.isEmpty || range.start > merged.last.end) {
-      merged.add(range);
-    } else if (range.end > merged.last.end) {
-      merged[merged.length - 1] = _TiffRange(merged.last.start, range.end);
-    }
-  }
-  return merged;
-}
+int _compareTiffRanges(_TiffRange a, _TiffRange b) =>
+    a.start.compareTo(b.start);
 
 void _validateTiffExternalValueRanges(List<_TiffRange> ranges) {
-  if (ranges.length < 2) return;
-  ranges.sort((a, b) {
-    final byStart = a.start.compareTo(b.start);
-    return byStart != 0 ? byStart : a.end.compareTo(b.end);
-  });
+  ranges.sort(_compareTiffRanges);
   for (var i = 1; i < ranges.length; i++) {
-    final prev = ranges[i - 1];
-    final current = ranges[i];
-    if (current.start >= prev.end) continue;
-    if (current.start == prev.start && current.end == prev.end) continue;
-    throw const FormatException('overlapping TIFF value ranges');
+    final prev = ranges[i - 1], cur = ranges[i];
+    if (cur.start < prev.end &&
+        (cur.start != prev.start || cur.end != prev.end)) {
+      throw const FormatException('overlapping TIFF value ranges');
+    }
   }
 }
 
-bool _isReducedTiffIfd(_ParsedTiffIfd parsed) {
-  final newSubfileType = parsed.newSubfileType;
-  if (newSubfileType != null && (newSubfileType & 1) != 0) return true;
-  return parsed.subfileType == 2;
-}
+bool _isReducedTiffIfd(_TiffIfd p) =>
+    ((p.newSubfileType ?? 0) & 1) != 0 || p.subfileType == 2;
 
 class _TiffPixelGroup {
   _TiffPixelGroup(this.offsetsEntry, this.blocks);
-
   final _TiffOutEntry offsetsEntry;
   final List<_TiffPixelBlock> blocks;
 }
 
 class _KeptTiffIfd {
   _KeptTiffIfd(this.entries, this.pixelGroups);
-
   final List<_TiffOutEntry> entries;
   final List<_TiffPixelGroup> pixelGroups;
 }
@@ -209,64 +142,36 @@ int _tiffU16(Uint8List b, int o, bool bigEndian) =>
 int _tiffU32(Uint8List b, int o, bool bigEndian) =>
     bigEndian ? _readU32BE(b, o) : _readU32LE(b, o);
 
-int _tiffBytesU16(Uint8List b, int o, bool bigEndian) =>
-    bigEndian ? _readU16BE(b, o) : _readU16LE(b, o);
-
-int _tiffBytesU32(Uint8List b, int o, bool bigEndian) =>
-    bigEndian ? _readU32BE(b, o) : _readU32LE(b, o);
-
-int? _tiffReadScalar(Map<int, _RawTiffEntry> entries, int tag, bool bigEndian) {
-  final entry = entries[tag];
-  if (entry == null) return null;
-  if (entry.count < 1) {
-    throw const FormatException('invalid TIFF scalar count');
-  }
-  if (entry.type == 3) {
-    return _tiffBytesU16(entry.valueBytes, 0, bigEndian);
-  }
-  if (entry.type == 4) {
-    return _tiffBytesU32(entry.valueBytes, 0, bigEndian);
-  }
+int? _tiffScalar(Map<int, _RawTiffEntry> entries, int tag, bool be) {
+  final e = entries[tag];
+  if (e == null) return null;
+  if (e.count < 1) throw const FormatException('invalid TIFF scalar count');
+  if (e.type == 3) return _tiffU16(e.valueBytes, 0, be);
+  if (e.type == 4) return _tiffU32(e.valueBytes, 0, be);
   throw const FormatException('invalid TIFF scalar type');
 }
 
-List<int> _tiffReadArray(_RawTiffEntry entry, bool bigEndian, String name) {
-  if (entry.type != 3 && entry.type != 4) {
+List<int> _tiffArray(_RawTiffEntry e, bool be, String name) {
+  if (e.type != 3 && e.type != 4) {
     throw FormatException('invalid TIFF $name type');
   }
-  if (entry.count == 0) return const [];
-  final values = <int>[];
-  if (entry.type == 3) {
-    for (var i = 0; i < entry.count; i++) {
-      values.add(_tiffBytesU16(entry.valueBytes, i * 2, bigEndian));
-    }
-  } else {
-    for (var i = 0; i < entry.count; i++) {
-      values.add(_tiffBytesU32(entry.valueBytes, i * 4, bigEndian));
-    }
-  }
-  return values;
+  return [
+    for (var i = 0; i < e.count; i++)
+      e.type == 3
+          ? _tiffU16(e.valueBytes, i * 2, be)
+          : _tiffU32(e.valueBytes, i * 4, be),
+  ];
 }
 
 Uint8List _sanitizeTiff(Uint8List bytes) {
-  if (bytes.length < 8) {
-    throw const FormatException('truncated TIFF');
-  }
-  final bool bigEndian;
-  if (bytes[0] == 0x49 && bytes[1] == 0x49) {
-    bigEndian = false;
-  } else if (bytes[0] == 0x4D && bytes[1] == 0x4D) {
-    bigEndian = true;
-  } else {
+  if (bytes.length < 8) throw const FormatException('truncated TIFF');
+  final bigEndian = bytes[0] == 0x4D && bytes[1] == 0x4D;
+  if (!bigEndian && !(bytes[0] == 0x49 && bytes[1] == 0x49)) {
     throw const FormatException('invalid TIFF byte order');
   }
   final version = _tiffU16(bytes, 2, bigEndian);
-  if (version == 43) {
-    throw const FormatException('BigTIFF is not supported');
-  }
-  if (version != 42) {
-    throw const FormatException('invalid TIFF version');
-  }
+  if (version == 43) throw const FormatException('BigTIFF is not supported');
+  if (version != 42) throw const FormatException('invalid TIFF version');
   // CR2 は TIFF ヘッダ直後（オフセット 8）に "CR\x02\x00" を持つ。
   if (bytes.length >= 12 &&
       bytes[8] == 0x43 &&
@@ -276,17 +181,11 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
     throw const FormatException('Canon CR2 is not supported');
   }
 
-  final firstIfdOffset = _tiffU32(bytes, 4, bigEndian);
-  if (firstIfdOffset < 8 || firstIfdOffset > bytes.length - 2) {
-    throw const FormatException('invalid TIFF IFD offset');
-  }
-
   final visited = <int>{};
-  final seenPixelRanges = <String>{};
-  final parsedIfds = <_ParsedTiffIfd>[];
+  final parsedIfds = <_TiffIfd>[];
   final metadataRanges = <_TiffRange>[_TiffRange(0, 8)];
   final externalValueRanges = <_TiffRange>[];
-  var offset = firstIfdOffset;
+  var offset = _tiffU32(bytes, 4, bigEndian);
 
   while (offset != 0) {
     if (parsedIfds.length >= _maxTiffPages) {
@@ -314,14 +213,13 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
       final tag = _tiffU16(bytes, entryOffset, bigEndian);
       final type = _tiffU16(bytes, entryOffset + 2, bigEndian);
       final count = _tiffU32(bytes, entryOffset + 4, bigEndian);
-      final typeSize = _tiffTypeSizes[type];
-      if (typeSize == null) {
+      if (type == 0 || type >= _tiffTypeSizes.length) {
         throw const FormatException('invalid TIFF entry type');
       }
       if (count > bytes.length + 4) {
         throw const FormatException('invalid TIFF entry count');
       }
-      final byteLength = count * typeSize;
+      final byteLength = count * _tiffTypeSizes[type];
       final Uint8List valueBytes;
       int? sourceOffset;
       if (byteLength > 4) {
@@ -336,9 +234,9 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
           valueOffset,
           valueOffset + byteLength,
         );
-        final valueRange = _TiffRange(valueOffset, valueOffset + byteLength);
-        externalValueRanges.add(valueRange);
-        metadataRanges.add(valueRange);
+        final range = _TiffRange(valueOffset, valueOffset + byteLength);
+        externalValueRanges.add(range);
+        metadataRanges.add(range);
       } else {
         valueBytes = Uint8List.fromList(
           bytes.sublist(entryOffset + 8, entryOffset + 8 + byteLength),
@@ -347,13 +245,7 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
       if (entryMap.containsKey(tag)) {
         throw const FormatException('duplicate TIFF tag');
       }
-      entryMap[tag] = _RawTiffEntry(
-        tag,
-        type,
-        count,
-        valueBytes,
-        sourceOffset: sourceOffset,
-      );
+      entryMap[tag] = _RawTiffEntry(tag, type, count, valueBytes, sourceOffset);
       entryOffset += 12;
     }
 
@@ -363,14 +255,13 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
     if (entryMap.containsKey(0x0201)) {
       throw const FormatException('old-style JPEG TIFF is not supported');
     }
-    final compression = _tiffReadScalar(entryMap, 0x0103, bigEndian);
-    if (compression == 6) {
+    if (_tiffScalar(entryMap, 0x0103, bigEndian) == 6) {
       throw const FormatException(
         'old-style JPEG compression is not supported',
       );
     }
-    final newSubfileType = _tiffReadScalar(entryMap, 0x00FE, bigEndian);
-    final subfileType = _tiffReadScalar(entryMap, 0x00FF, bigEndian);
+    final newSubfileType = _tiffScalar(entryMap, 0x00FE, bigEndian);
+    final subfileType = _tiffScalar(entryMap, 0x00FF, bigEndian);
 
     final hasStripOffsets = entryMap.containsKey(0x0111);
     final hasStripCounts = entryMap.containsKey(0x0117);
@@ -386,95 +277,60 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
       throw const FormatException('TIFF IFD has no pixel offsets');
     }
 
-    List<_TiffPixelBlock> readBlocks(
-      int offsetsTag,
-      int countsTag,
-      String name,
-    ) {
-      final offsets = _tiffReadArray(
-        entryMap[offsetsTag]!,
-        bigEndian,
-        '$name offsets',
-      );
-      final counts = _tiffReadArray(
-        entryMap[countsTag]!,
-        bigEndian,
-        '$name counts',
-      );
+    List<_TiffPixelBlock> read(int oTag, int cTag, String name) {
+      final offsets = _tiffArray(entryMap[oTag]!, bigEndian, '$name offsets');
+      final counts = _tiffArray(entryMap[cTag]!, bigEndian, '$name counts');
       if (offsets.isEmpty || offsets.length != counts.length) {
         throw FormatException('invalid TIFF $name offsets/counts');
       }
       final blocks = <_TiffPixelBlock>[];
       for (var i = 0; i < offsets.length; i++) {
-        final sourceOffset = offsets[i];
-        final length = counts[i];
-        if (sourceOffset < 0 || length < 0) {
-          throw FormatException('invalid TIFF $name range');
-        }
-        if (sourceOffset > bytes.length ||
-            length > bytes.length - sourceOffset) {
+        final o = offsets[i], n = counts[i];
+        if (o > bytes.length || n > bytes.length - o) {
           throw FormatException('TIFF $name data out of bounds');
         }
-        if (length > 0) {
-          if (sourceOffset < 8) {
-            throw FormatException('TIFF $name data overlaps header');
-          }
-          if (!seenPixelRanges.add('$sourceOffset:$length')) {
-            throw const FormatException('duplicate TIFF pixel data reference');
-          }
+        if (n > 0 && o < 8) {
+          throw FormatException('TIFF $name data overlaps header');
         }
-        blocks.add(_TiffPixelBlock(sourceOffset, length));
+        blocks.add(_TiffPixelBlock(o, n));
       }
       return blocks;
     }
 
     final stripBlocks = hasStripOffsets
-        ? readBlocks(0x0111, 0x0117, 'strip')
+        ? read(0x0111, 0x0117, 'strip')
         : const <_TiffPixelBlock>[];
     final tileBlocks = hasTileOffsets
-        ? readBlocks(0x0144, 0x0145, 'tile')
+        ? read(0x0144, 0x0145, 'tile')
         : const <_TiffPixelBlock>[];
-
-    final parsed = _ParsedTiffIfd(
-      newSubfileType: newSubfileType,
-      subfileType: subfileType,
-      entries: entryMap,
-      stripBlocks: stripBlocks,
-      tileBlocks: tileBlocks,
+    parsedIfds.add(
+      _TiffIfd(newSubfileType, subfileType, entryMap, stripBlocks, tileBlocks),
     );
-    parsedIfds.add(parsed);
-
-    final nextIfdOffset = _tiffU32(bytes, tableEnd, bigEndian);
-    if (nextIfdOffset != 0 &&
-        (nextIfdOffset < 8 || nextIfdOffset > bytes.length - 2)) {
-      throw const FormatException('invalid TIFF next IFD offset');
-    }
-    offset = nextIfdOffset;
+    offset = _tiffU32(bytes, tableEnd, bigEndian);
   }
 
-  if (parsedIfds.isEmpty) {
-    throw const FormatException('TIFF has no IFD');
-  }
-
+  if (parsedIfds.isEmpty) throw const FormatException('TIFF has no IFD');
   _validateTiffExternalValueRanges(externalValueRanges);
 
-  final mergedMetadataRanges = _mergeTiffRanges(metadataRanges);
+  metadataRanges.sort(_compareTiffRanges);
   final sortedPixelBlocks = <_TiffPixelBlock>[];
   for (final parsed in parsedIfds) {
     sortedPixelBlocks
       ..addAll(parsed.stripBlocks)
       ..addAll(parsed.tileBlocks);
   }
-  sortedPixelBlocks.removeWhere((block) => block.length == 0);
-  sortedPixelBlocks.sort((a, b) {
-    final byStart = a.sourceOffset.compareTo(b.sourceOffset);
-    return byStart != 0 ? byStart : a.length.compareTo(b.length);
-  });
+  sortedPixelBlocks.removeWhere((b) => b.length == 0);
+  sortedPixelBlocks.sort((a, b) => a.sourceOffset.compareTo(b.sourceOffset));
+  var metadataIndex = 0;
   for (var i = 0; i < sortedPixelBlocks.length; i++) {
     final block = sortedPixelBlocks[i];
-    final start = block.sourceOffset;
-    final end = start + block.length;
-    if (_tiffRangeOverlaps(start, end, mergedMetadataRanges)) {
+    final start = block.sourceOffset, end = start + block.length;
+    while (metadataIndex < metadataRanges.length &&
+        metadataRanges[metadataIndex].end <= start) {
+      metadataIndex++;
+    }
+    if (metadataIndex < metadataRanges.length &&
+        metadataRanges[metadataIndex].start < end) {
       throw const FormatException('TIFF pixel data overlaps metadata');
     }
     if (i > 0) {
@@ -486,79 +342,48 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
   }
 
   final keptIfds = <_KeptTiffIfd>[];
-  final hasNonReducedIfd = parsedIfds.any(
-    (parsed) => !_isReducedTiffIfd(parsed),
-  );
+  final hasNonReduced = parsedIfds.any((p) => !_isReducedTiffIfd(p));
   for (var i = 0; i < parsedIfds.length; i++) {
     final parsed = parsedIfds[i];
-    final isReducedThumbnail = _isReducedTiffIfd(parsed);
-    if (isReducedThumbnail && (hasNonReducedIfd || i > 0)) continue;
+    if (_isReducedTiffIfd(parsed) && (hasNonReduced || i > 0)) continue;
 
     final entries = <_TiffOutEntry>[];
-    for (final entry in parsed.entries.values) {
-      if (!_tiffWhitelist.contains(entry.tag)) continue;
-      if (entry.tag == 0x0111 ||
-          entry.tag == 0x0117 ||
-          entry.tag == 0x0144 ||
-          entry.tag == 0x0145) {
+    for (final e in parsed.entries.values) {
+      if (!_tiffWhitelist.contains(e.tag) || _tiffPixelTags.contains(e.tag)) {
         continue;
       }
-      final sourceOffset = entry.sourceOffset;
+      final sourceOffset = e.sourceOffset;
       final valueKey = sourceOffset != null
-          ? '$sourceOffset:${entry.valueBytes.length}'
+          ? '$sourceOffset:${e.valueBytes.length}'
           : null;
       entries.add(
         _TiffOutEntry.raw(
-          entry.tag,
-          entry.type,
-          entry.count,
-          entry.valueBytes,
+          e.tag,
+          e.type,
+          e.count,
+          e.valueBytes,
           valueKey: valueKey,
         ),
       );
     }
 
     final groups = <_TiffPixelGroup>[];
-    if (parsed.stripBlocks.isNotEmpty) {
-      final offsetsEntry = _TiffOutEntry.longList(
-        0x0111,
-        parsed.stripBlocks.length,
-      );
-      final countsEntry = _TiffOutEntry.longList(
-        0x0117,
-        parsed.stripBlocks.length,
-      );
-      for (var j = 0; j < parsed.stripBlocks.length; j++) {
-        countsEntry.longValues![j] = parsed.stripBlocks[j].length;
+    void addGroup(int ot, int ct, List<_TiffPixelBlock> blocks) {
+      if (blocks.isEmpty) return;
+      final oe = _TiffOutEntry.longList(ot, blocks.length);
+      final ce = _TiffOutEntry.longList(ct, blocks.length);
+      for (var j = 0; j < blocks.length; j++) {
+        ce.longValues![j] = blocks[j].length;
       }
       entries
-        ..add(offsetsEntry)
-        ..add(countsEntry);
-      groups.add(_TiffPixelGroup(offsetsEntry, parsed.stripBlocks));
+        ..add(oe)
+        ..add(ce);
+      groups.add(_TiffPixelGroup(oe, blocks));
     }
-    if (parsed.tileBlocks.isNotEmpty) {
-      final offsetsEntry = _TiffOutEntry.longList(
-        0x0144,
-        parsed.tileBlocks.length,
-      );
-      final countsEntry = _TiffOutEntry.longList(
-        0x0145,
-        parsed.tileBlocks.length,
-      );
-      for (var j = 0; j < parsed.tileBlocks.length; j++) {
-        countsEntry.longValues![j] = parsed.tileBlocks[j].length;
-      }
-      entries
-        ..add(offsetsEntry)
-        ..add(countsEntry);
-      groups.add(_TiffPixelGroup(offsetsEntry, parsed.tileBlocks));
-    }
+
+    addGroup(0x0111, 0x0117, parsed.stripBlocks);
+    addGroup(0x0144, 0x0145, parsed.tileBlocks);
     entries.sort((a, b) => a.tag.compareTo(b.tag));
-    for (var j = 1; j < entries.length; j++) {
-      if (entries[j - 1].tag == entries[j].tag) {
-        throw const FormatException('duplicate TIFF output tag');
-      }
-    }
     keptIfds.add(_KeptTiffIfd(entries, groups));
   }
 
@@ -574,19 +399,18 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
   }
   final sharedDataOffsets = <String, int>{};
   for (final ifd in keptIfds) {
-    for (final entry in ifd.entries) {
-      final length = entry.byteLength;
-      if (length > 4) {
-        final key = entry.valueKey;
-        final existing = key != null ? sharedDataOffsets[key] : null;
-        if (existing != null) {
-          entry.dataOffset = existing;
-        } else {
-          position = _alignTiff2(position);
-          entry.dataOffset = position;
-          if (key != null) sharedDataOffsets[key] = position;
-          position += length;
-        }
+    for (final e in ifd.entries) {
+      final length = e.byteLength;
+      if (length <= 4) continue;
+      final key = e.valueKey;
+      final existing = key != null ? sharedDataOffsets[key] : null;
+      if (existing != null) {
+        e.dataOffset = existing;
+      } else {
+        position = _alignTiff2(position);
+        e.dataOffset = position;
+        if (key != null) sharedDataOffsets[key] = position;
+        position += length;
       }
     }
   }
@@ -609,11 +433,11 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
   }
   final countedValueKeys = <String>{};
   for (final ifd in keptIfds) {
-    for (final entry in ifd.entries) {
-      if (entry.longValues == null && entry.byteLength > 4) {
-        final key = entry.valueKey;
+    for (final e in ifd.entries) {
+      if (e.longValues == null && e.byteLength > 4) {
+        final key = e.valueKey;
         if (key != null && !countedValueKeys.add(key)) continue;
-        totalCopiedBytes += entry.byteLength;
+        totalCopiedBytes += e.byteLength;
       }
     }
   }
@@ -634,90 +458,50 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
   }
 
   final out = Uint8List(outputSize);
-  if (bigEndian) {
-    out[0] = 0x4D;
-    out[1] = 0x4D;
-    _writeU16BE(out, 2, 42);
-    _writeU32BE(out, 4, ifdOffsets.first);
-  } else {
-    out[0] = 0x49;
-    out[1] = 0x49;
-    _writeU16LE(out, 2, 42);
-    _writeU32LE(out, 4, ifdOffsets.first);
-  }
+  void w16(int o, int v) =>
+      bigEndian ? _writeU16BE(out, o, v) : _writeU16LE(out, o, v);
+  void w32(int o, int v) =>
+      bigEndian ? _writeU32BE(out, o, v) : _writeU32LE(out, o, v);
+  out[0] = out[1] = bigEndian ? 0x4D : 0x49;
+  w16(2, 42);
+  w32(4, ifdOffsets.first);
 
   for (var i = 0; i < keptIfds.length; i++) {
     final ifd = keptIfds[i];
     final base = ifdOffsets[i];
-    if (bigEndian) {
-      _writeU16BE(out, base, ifd.entries.length);
-    } else {
-      _writeU16LE(out, base, ifd.entries.length);
-    }
+    w16(base, ifd.entries.length);
     var entryOffset = base + 2;
-    for (final entry in ifd.entries) {
-      if (bigEndian) {
-        _writeU16BE(out, entryOffset, entry.tag);
-        _writeU16BE(out, entryOffset + 2, entry.type);
-        _writeU32BE(out, entryOffset + 4, entry.count);
-      } else {
-        _writeU16LE(out, entryOffset, entry.tag);
-        _writeU16LE(out, entryOffset + 2, entry.type);
-        _writeU32LE(out, entryOffset + 4, entry.count);
-      }
-      final length = entry.byteLength;
+    for (final e in ifd.entries) {
+      w16(entryOffset, e.tag);
+      w16(entryOffset + 2, e.type);
+      w32(entryOffset + 4, e.count);
+      final length = e.byteLength;
       if (length <= 4) {
-        if (entry.longValues != null) {
-          if (entry.longValues!.isNotEmpty) {
-            if (bigEndian) {
-              _writeU32BE(out, entryOffset + 8, entry.longValues![0]);
-            } else {
-              _writeU32LE(out, entryOffset + 8, entry.longValues![0]);
-            }
-          }
+        final longValues = e.longValues;
+        if (longValues != null) {
+          if (longValues.isNotEmpty) w32(entryOffset + 8, longValues[0]);
         } else if (length > 0) {
-          out.setRange(
-            entryOffset + 8,
-            entryOffset + 8 + length,
-            entry.rawBytes!,
-          );
+          out.setRange(entryOffset + 8, entryOffset + 8 + length, e.rawBytes!);
         }
       } else {
-        final dataOffset = entry.dataOffset!;
-        if (bigEndian) {
-          _writeU32BE(out, entryOffset + 8, dataOffset);
-        } else {
-          _writeU32LE(out, entryOffset + 8, dataOffset);
-        }
+        w32(entryOffset + 8, e.dataOffset!);
       }
       entryOffset += 12;
     }
-    final nextOffset = i + 1 < keptIfds.length ? ifdOffsets[i + 1] : 0;
-    if (bigEndian) {
-      _writeU32BE(out, entryOffset, nextOffset);
-    } else {
-      _writeU32LE(out, entryOffset, nextOffset);
-    }
+    w32(entryOffset, i + 1 < keptIfds.length ? ifdOffsets[i + 1] : 0);
   }
 
   for (final ifd in keptIfds) {
-    for (final entry in ifd.entries) {
-      final dataOffset = entry.dataOffset;
+    for (final e in ifd.entries) {
+      final dataOffset = e.dataOffset;
       if (dataOffset == null) continue;
-      if (entry.longValues != null) {
-        for (var j = 0; j < entry.longValues!.length; j++) {
-          if (bigEndian) {
-            _writeU32BE(out, dataOffset + j * 4, entry.longValues![j]);
-          } else {
-            _writeU32LE(out, dataOffset + j * 4, entry.longValues![j]);
-          }
+      final longValues = e.longValues;
+      if (longValues != null) {
+        for (var j = 0; j < longValues.length; j++) {
+          w32(dataOffset + j * 4, longValues[j]);
         }
       } else {
-        out.setRange(
-          dataOffset,
-          dataOffset + entry.rawBytes!.length,
-          entry.rawBytes!,
-        );
+        out.setRange(dataOffset, dataOffset + e.rawBytes!.length, e.rawBytes!);
       }
     }
   }
@@ -735,18 +519,15 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
   return out;
 }
 
-class _ParsedTiffIfd {
-  _ParsedTiffIfd({
-    required this.newSubfileType,
-    required this.subfileType,
-    required this.entries,
-    required this.stripBlocks,
-    required this.tileBlocks,
-  });
-
-  final int? newSubfileType;
-  final int? subfileType;
+class _TiffIfd {
+  _TiffIfd(
+    this.newSubfileType,
+    this.subfileType,
+    this.entries,
+    this.stripBlocks,
+    this.tileBlocks,
+  );
+  final int? newSubfileType, subfileType;
   final Map<int, _RawTiffEntry> entries;
-  final List<_TiffPixelBlock> stripBlocks;
-  final List<_TiffPixelBlock> tileBlocks;
+  final List<_TiffPixelBlock> stripBlocks, tileBlocks;
 }

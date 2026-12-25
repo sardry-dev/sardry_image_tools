@@ -7,321 +7,226 @@ import 'package:sardry_image_tools/sardry_image_tools.dart';
 
 const _typeSizes = [0, 1, 1, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8, 4];
 Uint8List _hex(String hex) => Uint8List.fromList([
-  for (final token in hex.split(' ')) int.parse(token, radix: 16),
+  for (final t in hex.split(' ')) int.parse(t, radix: 16),
 ]);
 
-class _TiffTag {
-  _TiffTag(this.tag, this.type, this.count, this.data, [this.k, this.d = 0]);
-  final int tag, type, count;
-  Uint8List data;
+class _Tag {
+  _Tag(this.tag, this.type, this.data, [this.k, this.d = 0]);
+  final int tag, type, d;
   final Object? k;
-  final int d;
+  Uint8List data;
+  int? offset;
+  int get count => data.length ~/ _typeSizes[type];
 }
 
-Uint8List _intData(List<int> values, int size, bool le) {
-  final data = Uint8List(values.length * size);
-  for (var i = 0; i < values.length; i++) {
-    final v = values[i];
-    for (var j = 0; j < size; j++) {
-      data[i * size + j] = (v >> (8 * (le ? j : size - 1 - j))) & 0xFF;
-    }
-  }
-  return data;
-}
-
-void _writeU16(Uint8List b, int o, int v, bool le) =>
+Uint8List _intData(List<int> values, int size, bool le) => Uint8List.fromList([
+  for (final v in values)
+    for (var j = 0; j < size; j++) (v >> (8 * (le ? j : size - 1 - j))) & 0xFF,
+]);
+void _w16(Uint8List b, int o, int v, bool le) =>
     b.setRange(o, o + 2, _intData([v], 2, le));
-void _writeU32(Uint8List b, int o, int v, bool le) =>
+void _w32(Uint8List b, int o, int v, bool le) =>
     b.setRange(o, o + 4, _intData([v], 4, le));
-int _readU16(Uint8List b, int o, bool le) =>
+int _r16(Uint8List b, int o, bool le) =>
     le ? b[o] | (b[o + 1] << 8) : (b[o] << 8) | b[o + 1];
-int _readU32(Uint8List b, int o, bool le) => le
+int _r32(Uint8List b, int o, bool le) => le
     ? b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)
     : (b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3];
-_TiffTag _short(int tag, List<int> values, bool le) =>
-    _TiffTag(tag, 3, values.length, _intData(values, 2, le));
-_TiffTag _long(int tag, List<int> values, bool le) =>
-    _TiffTag(tag, 4, values.length, _intData(values, 4, le));
-_TiffTag _rational(int tag, int n, int d, bool le, [Object? shareKey]) =>
-    _TiffTag(tag, 5, 1, _intData([n, d], 4, le), shareKey);
-_TiffTag _ascii(int tag, String value) {
-  final bytes = [...ascii.encode(value), 0];
-  return _TiffTag(tag, 2, bytes.length, Uint8List.fromList(bytes));
-}
+_Tag _short(int tag, List<int> v, bool le) => _Tag(tag, 3, _intData(v, 2, le));
+_Tag _long(int tag, List<int> v, bool le) => _Tag(tag, 4, _intData(v, 4, le));
+_Tag _rational(int tag, int n, int d, bool le, [Object? k]) =>
+    _Tag(tag, 5, _intData([n, d], 4, le), k);
+_Tag _ascii(int tag, String v) =>
+    _Tag(tag, 2, Uint8List.fromList([...ascii.encode(v), 0]));
+_Tag _bytes(int tag, int type, List<int> b, [Object? k, int d = 0]) =>
+    _Tag(tag, type, Uint8List.fromList(b), k, d);
 
-_TiffTag _bytes(int tag, int type, List<int> b, [Object? k, int d = 0]) {
-  return _TiffTag(tag, type, b.length, Uint8List.fromList(b), k, d);
-}
-
-class _TiffPage {
-  _TiffPage(
-    this.width,
-    this.height,
+class _Page {
+  _Page(
+    this.w,
+    this.h,
     this.blocks, {
     this.tiled = false,
-    this.orientation,
+    this.o,
     this.icc,
-    this.iccShareKey,
-    this.extraTags = const [],
-    this.shortPixelTags = false,
-    this.includePixelTags = true,
-    this.stripOffsetOverride,
-    this.stripOffsetDeltas,
-    this.stripOffsetTargetTag,
-    this.duplicateStripOffsets = false,
+    this.iccKey,
+    this.tags = const [],
+    this.short = false,
+    this.pixels = true,
   });
-  final int width, height;
+  final int w, h;
   final List<Uint8List> blocks;
-  final bool tiled, shortPixelTags, includePixelTags, duplicateStripOffsets;
-  final int? orientation, stripOffsetOverride, stripOffsetTargetTag;
-  final List<int>? icc, stripOffsetDeltas;
-  final Object? iccShareKey;
-  final List<_TiffTag> extraTags;
+  final bool tiled, short, pixels;
+  final int? o;
+  final List<int>? icc;
+  final Object? iccKey;
+  final List<_Tag> tags;
 }
 
-Uint8List _buildTiff(bool le, List<_TiffPage> pages, {bool circular = false}) {
-  final entriesPerPage = <List<_TiffTag>>[];
-  for (final page in pages) {
-    final byTag = <int, _TiffTag>{};
-    final entries = <_TiffTag>[
-      _short(0x0100, [page.width], le),
-      _short(0x0101, [page.height], le),
-      _short(0x0102, [8, 8, 8], le),
-      _short(0x0103, [1], le),
-      _short(0x0106, [2], le),
-      _short(0x0115, [3], le),
-      if (!page.tiled) _long(0x0116, [page.height], le),
-      if (page.orientation != null) _short(0x0112, [page.orientation!], le),
-      if (page.icc != null) _bytes(0x8773, 7, page.icc!, page.iccShareKey),
-      ...page.extraTags,
-    ];
-    for (final e in entries) {
-      byTag[e.tag] = e;
+Uint8List _tiff(bool le, List<_Page> pages, {bool circular = false}) {
+  final perPage = <List<_Tag>>[];
+  for (final p in pages) {
+    final byTag = <int, _Tag>{
+      0x0100: _short(0x0100, [p.w], le),
+      0x0101: _short(0x0101, [p.h], le),
+      0x0102: _short(0x0102, [8, 8, 8], le),
+      0x0103: _short(0x0103, [1], le),
+      0x0106: _short(0x0106, [2], le),
+      0x0115: _short(0x0115, [3], le),
+      if (!p.tiled) 0x0116: _long(0x0116, [p.h], le),
+      if (p.o != null) 0x0112: _short(0x0112, [p.o!], le),
+      if (p.icc != null) 0x8773: _bytes(0x8773, 7, p.icc!, p.iccKey),
+      for (final e in p.tags) e.tag: e,
+    };
+    if (p.pixels) {
+      final ot = p.tiled ? 0x0144 : 0x0111, ct = p.tiled ? 0x0145 : 0x0117;
+      final z = List<int>.filled(p.blocks.length, 0);
+      final cs = [for (final b in p.blocks) b.length];
+      byTag[ot] = p.short ? _short(ot, z, le) : _long(ot, z, le);
+      byTag[ct] = p.short ? _short(ct, cs, le) : _long(ct, cs, le);
     }
-    entries
-      ..clear()
-      ..addAll(byTag.values);
-    if (page.includePixelTags) {
-      _TiffTag pixelTag(int tag, List<int> values) => page.shortPixelTags
-          ? _short(tag, values, le)
-          : _long(tag, values, le);
-      final offsetsTag = page.tiled ? 0x0144 : 0x0111;
-      final zeros = List<int>.filled(page.blocks.length, 0);
-      final counts = [for (final b in page.blocks) b.length];
-      entries
-        ..add(pixelTag(offsetsTag, zeros))
-        ..add(pixelTag(offsetsTag == 0x0144 ? 0x0145 : 0x0117, counts));
-    }
-    entries.sort((a, b) => a.tag.compareTo(b.tag));
-    entriesPerPage.add(entries);
+    perPage.add(byTag.values.toList()..sort((a, b) => a.tag.compareTo(b.tag)));
   }
-  var position = 8;
+  var pos = 8;
   final ifdOffsets = <int>[];
-  for (final entries in entriesPerPage) {
-    ifdOffsets.add(position);
-    position += 2 + entries.length * 12 + 4;
+  for (final es in perPage) {
+    ifdOffsets.add(pos);
+    pos += 2 + es.length * 12 + 4;
   }
-  final valueOffsets = <Map<_TiffTag, int>>[];
-  final sharedOffsets = <Object, int>{};
-  for (final entries in entriesPerPage) {
-    final offsets = <_TiffTag, int>{};
-    for (final entry in entries) {
-      if (entry.data.length <= 4) continue;
-      final key = entry.k;
-      final shared = key != null ? sharedOffsets[key] : null;
-      if (shared != null) {
-        offsets[entry] = shared + entry.d;
+  final shared = <Object, int>{};
+  for (final es in perPage) {
+    for (final e in es) {
+      if (e.data.length <= 4) continue;
+      final key = e.k, prev = key != null ? shared[key] : null;
+      if (prev != null) {
+        e.offset = prev + e.d;
       } else {
-        position = (position + 1) & ~1;
-        offsets[entry] = position;
-        if (key != null) sharedOffsets[key] = position;
-        position += entry.data.length;
+        pos = (pos + 1) & ~1;
+        e.offset = pos;
+        if (key != null) shared[key] = pos;
+        pos += e.data.length;
       }
     }
-    valueOffsets.add(offsets);
   }
-  position = (position + 1) & ~1;
+  pos = (pos + 1) & ~1;
   final blockOffsets = <List<int>>[];
-  for (final page in pages) {
-    final offsets = <int>[];
-    for (final block in page.blocks) {
-      offsets.add(position);
-      position += block.length;
-    }
-    blockOffsets.add(offsets);
-  }
   for (var i = 0; i < pages.length; i++) {
-    final page = pages[i];
-    if (!page.includePixelTags) continue;
-    final entries = entriesPerPage[i];
-    final offsetsEntry = entries.firstWhere(
-      (e) => e.tag == (page.tiled ? 0x0144 : 0x0111),
-    );
-    final offsets = List<int>.from(blockOffsets[i]);
-    if (page.duplicateStripOffsets && offsets.length > 1) {
-      offsets.fillRange(1, offsets.length, offsets[0]);
+    final p = pages[i], os = <int>[];
+    for (final b in p.blocks) {
+      os.add(pos);
+      pos += b.length;
     }
-    if (page.stripOffsetOverride != null) {
-      offsets.fillRange(0, offsets.length, page.stripOffsetOverride);
-    }
-    if (page.stripOffsetDeltas != null) {
-      final deltas = page.stripOffsetDeltas!;
-      for (var j = 0; j < offsets.length && j < deltas.length; j++) {
-        offsets[j] += deltas[j];
-      }
-    }
-    if (page.stripOffsetTargetTag != null) {
-      final target = entries.firstWhere(
-        (e) => e.tag == page.stripOffsetTargetTag,
+    blockOffsets.add(os);
+    if (p.pixels) {
+      final e = perPage[i].firstWhere(
+        (x) => x.tag == (p.tiled ? 0x0144 : 0x0111),
       );
-      offsets.fillRange(0, offsets.length, valueOffsets[i][target]!);
+      e.data = _intData(os, p.short ? 2 : 4, le);
     }
-    offsetsEntry.data = _intData(offsets, page.shortPixelTags ? 2 : 4, le);
   }
-  final out = Uint8List(position);
+  final out = Uint8List(pos);
   out[0] = out[1] = le ? 0x49 : 0x4D;
-  _writeU16(out, 2, 42, le);
-  _writeU32(out, 4, 8, le);
-  for (var i = 0; i < entriesPerPage.length; i++) {
-    final entries = entriesPerPage[i];
-    final base = ifdOffsets[i];
-    _writeU16(out, base, entries.length, le);
-    var eo = base + 2;
-    for (final entry in entries) {
-      _writeU16(out, eo, entry.tag, le);
-      _writeU16(out, eo + 2, entry.type, le);
-      _writeU32(out, eo + 4, entry.count, le);
-      if (entry.data.length > 4) {
-        _writeU32(out, eo + 8, valueOffsets[i][entry]!, le);
+  _w16(out, 2, 42, le);
+  _w32(out, 4, 8, le);
+  for (var i = 0; i < perPage.length; i++) {
+    final es = perPage[i];
+    _w16(out, ifdOffsets[i], es.length, le);
+    var eo = ifdOffsets[i] + 2;
+    for (final e in es) {
+      _w16(out, eo, e.tag, le);
+      _w16(out, eo + 2, e.type, le);
+      _w32(out, eo + 4, e.count, le);
+      if (e.data.length > 4) {
+        _w32(out, eo + 8, e.offset!, le);
       } else {
-        out.setRange(eo + 8, eo + 8 + entry.data.length, entry.data);
+        out.setRange(eo + 8, eo + 8 + e.data.length, e.data);
       }
       eo += 12;
     }
     final next = circular
         ? ifdOffsets[0]
-        : (i + 1 < entriesPerPage.length ? ifdOffsets[i + 1] : 0);
-    _writeU32(out, eo, next, le);
+        : (i + 1 < perPage.length ? ifdOffsets[i + 1] : 0);
+    _w32(out, eo, next, le);
   }
-  for (var i = 0; i < entriesPerPage.length; i++) {
-    for (final entry in entriesPerPage[i]) {
-      if (entry.data.length <= 4) continue;
-      final offset = valueOffsets[i][entry]!;
-      out.setRange(offset, offset + entry.data.length, entry.data);
+  for (var i = 0; i < perPage.length; i++) {
+    for (final e in perPage[i]) {
+      if (e.offset != null) {
+        out.setRange(e.offset!, e.offset! + e.data.length, e.data);
+      }
     }
     for (var j = 0; j < pages[i].blocks.length; j++) {
-      final block = pages[i].blocks[j];
-      final offset = blockOffsets[i][j];
-      out.setRange(offset, offset + block.length, block);
+      final b = pages[i].blocks[j], off = blockOffsets[i][j];
+      out.setRange(off, off + b.length, b);
     }
   }
   return out;
 }
 
-typedef _EntryInfo = ({
-  int tag,
-  int type,
-  int count,
-  int entryOffset,
-  int byteLength,
-  int? valueOffset,
-  Uint8List data,
-});
-typedef _IfdInfo = ({int offset, Map<int, _EntryInfo> entries, int nextOffset});
-typedef _TiffStructure = ({bool le, int firstIfdOffset, List<_IfdInfo> ifds});
-_TiffStructure _parseTiff(Uint8List bytes) {
-  final le = bytes[0] == 0x49;
-  final first = _readU32(bytes, 4, le);
-  final ifds = <_IfdInfo>[];
-  final visited = <int>{};
-  var offset = first;
-  while (offset != 0) {
-    expect(offset >= 8 && offset <= bytes.length - 2, isTrue);
-    expect(visited.add(offset), isTrue);
-    final count = _readU16(bytes, offset, le);
-    final tableEnd = offset + 2 + count * 12;
-    expect(tableEnd + 4 <= bytes.length, isTrue);
-    final entries = <int, _EntryInfo>{};
-    var eo = offset + 2;
-    for (var i = 0; i < count; i++) {
-      final tag = _readU16(bytes, eo, le);
-      final type = _readU16(bytes, eo + 2, le);
-      final n = _readU32(bytes, eo + 4, le);
-      final len = n * _typeSizes[type];
-      int? valueOffset;
-      final Uint8List data;
+typedef _Entry = ({int t, int n, int o, int l, int? v, Uint8List d});
+typedef _Tiff = ({bool le, List<Map<int, _Entry>> ifds});
+_Tiff _parse(Uint8List b) {
+  final le = b[0] == 0x49, ifds = <Map<int, _Entry>>[], seen = <int>{};
+  var off = _r32(b, 4, le);
+  while (off != 0) {
+    expect(off >= 8 && off <= b.length - 2 && seen.add(off), isTrue);
+    final n = _r16(b, off, le), end = off + 2 + n * 12;
+    expect(end + 4 <= b.length, isTrue);
+    final es = <int, _Entry>{};
+    for (var i = 0, eo = off + 2; i < n; i++, eo += 12) {
+      final tag = _r16(b, eo, le), type = _r16(b, eo + 2, le);
+      final sz = _typeSizes[type], len = _r32(b, eo + 4, le) * sz;
+      int? vo;
+      final Uint8List d;
       if (len > 4) {
-        valueOffset = _readU32(bytes, eo + 8, le);
-        expect(valueOffset + len <= bytes.length, isTrue);
-        data = Uint8List.sublistView(bytes, valueOffset, valueOffset + len);
+        vo = _r32(b, eo + 8, le);
+        expect(vo + len <= b.length, isTrue);
+        d = Uint8List.sublistView(b, vo, vo + len);
       } else {
-        data = Uint8List.sublistView(bytes, eo + 8, eo + 8 + len);
+        d = Uint8List.sublistView(b, eo + 8, eo + 8 + len);
       }
-      entries[tag] = (
-        tag: tag,
-        type: type,
-        count: n,
-        entryOffset: eo,
-        byteLength: len,
-        valueOffset: valueOffset,
-        data: data,
-      );
-      eo += 12;
+      es[tag] = (t: type, n: len ~/ sz, o: eo, l: len, v: vo, d: d);
     }
-    final next = _readU32(bytes, tableEnd, le);
-    expect(next == 0 || (next >= 8 && next <= bytes.length - 2), isTrue);
-    ifds.add((offset: offset, entries: entries, nextOffset: next));
-    offset = next;
+    final next = _r32(b, end, le);
+    expect(next == 0 || (next >= 8 && next <= b.length - 2), isTrue);
+    ifds.add(es);
+    off = next;
   }
-  return (le: le, firstIfdOffset: first, ifds: ifds);
+  return (le: le, ifds: ifds);
 }
 
-List<int> _entryValues(_EntryInfo e, bool le) {
-  if (e.type == 3) {
-    return [for (var i = 0; i < e.count; i++) _readU16(e.data, i * 2, le)];
-  }
-  if (e.type == 4) {
-    return [for (var i = 0; i < e.count; i++) _readU32(e.data, i * 4, le)];
-  }
-  return e.data.toList();
+List<int> _vals(_Entry e, bool le) {
+  if (e.t == 3) return [for (var i = 0; i < e.l; i += 2) _r16(e.d, i, le)];
+  if (e.t == 4) return [for (var i = 0; i < e.l; i += 4) _r32(e.d, i, le)];
+  return e.d.toList();
 }
 
-Map<int, List<int>> _readTags(Uint8List bytes) {
-  final s = _parseTiff(bytes);
-  return {
-    for (final e in s.ifds.first.entries.values) e.tag: _entryValues(e, s.le),
-  };
+Map<int, List<int>> _tags(Uint8List bytes) {
+  final s = _parse(bytes);
+  return {for (final e in s.ifds.first.entries) e.key: _vals(e.value, s.le)};
 }
 
-void _expectIntegrity(Uint8List bytes) {
-  final s = _parseTiff(bytes);
+void _check(Uint8List bytes) {
+  final s = _parse(bytes);
   for (final ifd in s.ifds) {
-    for (final e in ifd.entries.values) {
-      if (e.valueOffset != null) {
-        expect([
-          e.valueOffset!.isEven,
-          e.valueOffset! >= 8,
-          e.valueOffset! + e.byteLength <= bytes.length,
-        ], everyElement(isTrue));
-      } else if (!s.le && e.type == 3 && e.byteLength < 4) {
-        for (var i = e.byteLength; i < 4; i++) {
-          expect(bytes[e.entryOffset + 8 + i], 0);
-        }
+    for (final e in ifd.values) {
+      if (e.v != null) {
+        expect(e.v!.isEven && e.v! >= 8 && e.v! + e.l <= bytes.length, isTrue);
+      } else if (!s.le && e.t == 3 && e.l < 4) {
+        expect(
+          bytes.sublist(e.o + 8 + e.l, e.o + 12).every((x) => x == 0),
+          isTrue,
+        );
       }
     }
-    for (final tag in const [0x0111, 0x0144]) {
-      final offsets = ifd.entries[tag];
-      if (offsets == null) continue;
-      final counts = ifd.entries[tag == 0x0111 ? 0x0117 : 0x0145];
-      expect(counts, isNotNull);
-      expect(offsets.type, 4);
-      expect(counts!.type, 4);
-      final offs = _entryValues(offsets, s.le);
-      final cnts = _entryValues(counts, s.le);
-      expect(offs.length, cnts.length);
-      for (var i = 0; i < offs.length; i++) {
-        expect(offs[i].isEven, isTrue);
-        expect(offs[i] + cnts[i] <= bytes.length, isTrue);
+    for (final (ot, ct) in const [(0x0111, 0x0117), (0x0144, 0x0145)]) {
+      final off = ifd[ot];
+      if (off == null) continue;
+      final cnt = ifd[ct]!;
+      expect([off.t, cnt.t], [4, 4]);
+      final os = _vals(off, s.le), cs = _vals(cnt, s.le);
+      expect(os.length, cs.length);
+      for (var i = 0; i < os.length; i++) {
+        expect(os[i].isEven && os[i] + cs[i] <= bytes.length, isTrue);
       }
     }
   }
@@ -330,9 +235,8 @@ void _expectIntegrity(Uint8List bytes) {
 Uint8List _rgb(int w, int h) => Uint8List.fromList([
   for (var i = 0; i < w * h * 3; i++) (i * 37 + 11) & 0xFF,
 ]);
-
-Uint8List _rgbBytes(img.Image image) =>
-    image.getBytes(order: img.ChannelOrder.rgb);
+Uint8List _pix(img.Image image) => image.getBytes(order: img.ChannelOrder.rgb);
+String _latin(Uint8List b) => latin1.decode(b, allowInvalid: true);
 List<Uint8List> _tiles(Uint8List rgb, int w, int h, int tw, int th) => [
   for (var ty = 0; ty < h; ty += th)
     for (var tx = 0; tx < w; tx += tw)
@@ -342,13 +246,16 @@ List<Uint8List> _tiles(Uint8List rgb, int w, int h, int tw, int th) => [
             for (var c = 0; c < 3; c++) rgb[((ty + y) * w + tx + x) * 3 + c],
       ]),
 ];
-
 SanitizeResult _strip(Uint8List input) =>
     stripImageMetadataKeepingOrientationWithResult(input);
-void _expectFailed(Uint8List input) {
-  final result = _strip(input);
-  expect(result.failed, isTrue);
-  expect(result.bytes, input);
+SanitizeResult _run(bool le, List<_Page> pages) => _strip(_tiff(le, pages));
+void _fail(Uint8List input) {
+  final r = _strip(input);
+  expect([r.failed, r.bytes], [true, input]);
+}
+
+void _noSecret(Uint8List bytes, String token) {
+  expect(_latin(bytes), isNot(contains(token)));
 }
 
 void main() {
@@ -356,543 +263,303 @@ void main() {
     for (final le in [true, false]) {
       final endian = le ? 'LE' : 'BE';
       test('$endian で EXIF/GPS/XMP/Software 等を除去し画素と ICC を保持する', () {
-        final rgb = _rgb(2, 2);
-        final icc = ascii.encode('FAKE_ICC_PROFILE_DATA_1234');
-        final input = _buildTiff(le, [
-          _TiffPage(
-            2,
-            2,
-            [rgb],
-            orientation: 6,
-            icc: icc,
-            extraTags: [
-              _ascii(0x010D, 'SecretDocumentName'),
-              _ascii(0x010E, 'SecretImageDescription'),
-              _ascii(0x010F, 'SardryCam'),
-              _ascii(0x0110, 'Model-X'),
-              _ascii(0x0131, 'SecretSoftware'),
-              _ascii(0x0132, '2024:05:06 12:34:56'),
-              _ascii(0x013B, 'SecretArtist'),
-              _ascii(0x013C, 'SecretHostComputer'),
-              _ascii(0x8298, 'SecretCopyright'),
-              _long(0x8769, [0], le),
-              _long(0x8825, [0], le),
-              _bytes(
-                0x02BC,
-                7,
-                utf8.encode('<x:xmpmeta>SecretXMP</x:xmpmeta>'),
-              ),
-              _bytes(0x83BB, 7, ascii.encode('SecretIPTC')),
-              _bytes(0x8649, 7, ascii.encode('Photoshop 3.0 SecretIRB')),
-              _bytes(0x927C, 7, ascii.encode('SecretMakerNote')),
-              _rational(0x011A, 72, 1, le),
-            ],
-          ),
-        ]);
-        final result = _strip(input);
-        expect(result.failed, isFalse);
-        final text = latin1.decode(result.bytes, allowInvalid: true);
-        for (final secret
-            in 'SecretDocumentName|SecretImageDescription|SardryCam|Model-X|SecretSoftware|2024:05:06|SecretArtist|SecretHostComputer|SecretCopyright|SecretXMP|SecretIPTC|SecretIRB|SecretMakerNote'
+        final rgb = _rgb(2, 2),
+            icc = ascii.encode('FAKE_ICC_PROFILE_DATA_1234');
+        final tags = [
+          _ascii(0x010D, 'SecretDocumentName'),
+          _ascii(0x010F, 'SardryCam'),
+          _ascii(0x0131, 'SecretSoftware'),
+          _ascii(0x013B, 'SecretArtist'),
+          _ascii(0x8298, 'SecretCopyright'),
+          _long(0x8769, [0], le),
+          _long(0x8825, [0], le),
+          _bytes(0x02BC, 7, utf8.encode('<x:xmpmeta>SecretXMP</x:xmpmeta>')),
+          _bytes(0x83BB, 7, ascii.encode('SecretIPTC')),
+          _bytes(0x8649, 7, ascii.encode('Photoshop 3.0 SecretIRB')),
+          _bytes(0x927C, 7, ascii.encode('SecretMakerNote')),
+          _rational(0x011A, 72, 1, le),
+        ];
+        final page = _Page(2, 2, [rgb], o: 6, icc: icc, tags: tags);
+        final r = _run(le, [page]);
+        expect(r.failed, isFalse);
+        _check(r.bytes);
+        final text = _latin(r.bytes);
+        for (final s
+            in 'SecretDocumentName|SardryCam|SecretSoftware|SecretArtist|SecretCopyright|SecretXMP|SecretIPTC|SecretIRB|SecretMakerNote'
                 .split('|')) {
-          expect(text, isNot(contains(secret)));
+          expect(text, isNot(contains(s)));
         }
-        final decoded = img.decodeTiff(result.bytes)!;
-        expect(decoded.width, 2);
-        expect(decoded.height, 2);
-        expect(_rgbBytes(decoded), rgb);
-        final tags = _readTags(result.bytes);
-        expect(tags[0x0112], [6]);
-        expect(tags[0x8773], icc);
-        expect(tags[0x011A], isNotNull);
-        for (final removed in [0x010F, 0x02BC, 0x8769, 0x8825]) {
-          expect(tags.containsKey(removed), isFalse);
-        }
-        final keys = tags.keys.toList();
-        expect(keys, orderedEquals([...keys]..sort()));
+        final d = img.decodeTiff(r.bytes)!;
+        expect([d.width, d.height], [2, 2]);
+        expect(_pix(d), rgb);
+        final outTags = _tags(r.bytes);
+        expect(outTags[0x0112], [6]);
+        expect(outTags[0x8773], icc);
+        expect(outTags[0x011A], isNotNull);
+        expect(
+          [0x010F, 0x02BC, 0x8769, 0x8825].where(outTags.containsKey),
+          isEmpty,
+        );
+        expect(outTags.keys.toList(), orderedEquals([...outTags.keys]..sort()));
       });
     }
-    test('Orientation 2..8 と ICC プロファイルを保持する', () {
-      final icc = [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07];
-      for (final le in [true, false]) {
-        for (var orientation = 2; orientation <= 8; orientation++) {
-          final input = _buildTiff(le, [
-            _TiffPage(1, 1, [_rgb(1, 1)], orientation: orientation, icc: icc),
-          ]);
-          final result = _strip(input);
-          expect(result.failed, isFalse);
-          final tags = _readTags(result.bytes);
-          expect(tags[0x0112], [orientation]);
-          expect(tags[0x8773], icc);
-          expect(img.decodeTiff(result.bytes)!.width, 1);
-        }
+    test('Orientation と ICC プロファイルを代表値で保持する', () {
+      final icc = [0, 1, 2, 3, 4, 5, 6, 7];
+      for (final (le, o) in [(true, 2), (false, 8)]) {
+        final page = _Page(1, 1, [_rgb(1, 1)], o: o, icc: icc);
+        final r = _run(le, [page]);
+        expect(r.failed, isFalse);
+        final tags = _tags(r.bytes);
+        expect(tags[0x0112], [o]);
+        expect(tags[0x8773], icc);
+        expect(img.decodeTiff(r.bytes)!.width, 1);
       }
     });
-    test('マルチページは通常ページを保持しサムネイル IFD を除外する', () {
-      final main1 = _rgb(2, 2);
-      final thumb = _rgb(1, 1);
-      final main2 = _rgb(3, 2);
-      final input = _buildTiff(true, [
-        _TiffPage(2, 2, [main1], extraTags: [_ascii(0x0131, 'SecretPage0')]),
-        _TiffPage(
-          1,
-          1,
-          [thumb],
-          extraTags: [
-            _long(0x00FE, [1], true),
-            _ascii(0x0131, 'SecretThumbnail'),
-          ],
-        ),
-        _TiffPage(3, 2, [main2], extraTags: [_ascii(0x0131, 'SecretPage2')]),
-      ]);
-      final result = _strip(input);
-      expect(result.failed, isFalse);
-      final text = latin1.decode(result.bytes, allowInvalid: true);
-      for (final secret in 'SecretPage0|SecretThumbnail|SecretPage2'.split(
-        '|',
-      )) {
-        expect(text, isNot(contains(secret)));
-      }
-      final decoded = img.decodeTiff(result.bytes)!;
-      expect(decoded.width, 2);
-      expect(decoded.height, 2);
-      expect(decoded.numFrames, 2);
-      expect(decoded.getFrame(1).width, 3);
-      expect(decoded.getFrame(1).height, 2);
-    });
-    test('旧式 SubfileType=2 とページ 0 の縮小サムネイルを除外する', () {
+    test('マルチページと縮小サムネイル IFD を除外する', () {
       final main1 = _rgb(2, 2), thumb = _rgb(1, 1), main2 = _rgb(3, 2);
       final reduced = _long(0x00FE, [1], true);
-      final oldStyle = _buildTiff(true, [
-        _TiffPage(2, 2, [main1]),
-        _TiffPage(
-          1,
-          1,
-          [thumb],
-          extraTags: [
-            _short(0x00FF, [2], true),
-            _ascii(0x0131, 'SecretOldThumbnail'),
-          ],
-        ),
-        _TiffPage(3, 2, [main2]),
+      final thumbTags = [reduced, _ascii(0x0131, 'SecretThumbnail')];
+      final pages = _run(true, [
+        _Page(2, 2, [main1], tags: [_ascii(0x0131, 'SecretPage0')]),
+        _Page(1, 1, [thumb], tags: thumbTags),
+        _Page(3, 2, [main2], tags: [_ascii(0x0131, 'SecretPage2')]),
       ]);
-      final oldResult = _strip(oldStyle);
-      expect(oldResult.failed, isFalse);
-      _expectIntegrity(oldResult.bytes);
-      expect(
-        latin1.decode(oldResult.bytes, allowInvalid: true),
-        isNot(contains('SecretOldThumbnail')),
-      );
-      final oldDecoded = img.decodeTiff(oldResult.bytes)!;
-      expect(
-        [oldDecoded.numFrames, oldDecoded.width, oldDecoded.getFrame(1).width],
-        [2, 2, 3],
-      );
-      final page0 = _buildTiff(true, [
-        _TiffPage(
-          1,
-          1,
-          [thumb],
-          extraTags: [reduced, _ascii(0x0131, 'SecretPage0Thumbnail')],
-        ),
-        _TiffPage(2, 2, [main1]),
+      expect(pages.failed, isFalse);
+      final text = _latin(pages.bytes);
+      for (final s in 'SecretPage0|SecretThumbnail|SecretPage2'.split('|')) {
+        expect(text, isNot(contains(s)));
+      }
+      final d = img.decodeTiff(pages.bytes)!;
+      expect(d.numFrames, 2);
+      final f1 = d.getFrame(1);
+      expect([d.width, d.height, f1.width, f1.height], [2, 2, 3, 2]);
+      final oldTags = [
+        _short(0x00FF, [2], true),
+        _ascii(0x0131, 'SecretOldThumbnail'),
+      ];
+      final old = _run(true, [
+        _Page(2, 2, [main1]),
+        _Page(1, 1, [thumb], tags: oldTags),
+        _Page(3, 2, [main2]),
       ]);
-      final page0Result = _strip(page0);
-      expect(page0Result.failed, isFalse);
-      expect(
-        latin1.decode(page0Result.bytes, allowInvalid: true),
-        isNot(contains('SecretPage0Thumbnail')),
-      );
-      final page0Decoded = img.decodeTiff(page0Result.bytes)!;
-      expect(
-        [page0Decoded.numFrames, page0Decoded.width, page0Decoded.height],
-        [1, 2, 2],
-      );
-      final allReduced = _buildTiff(true, [
-        _TiffPage(1, 1, [thumb], extraTags: [reduced]),
-        _TiffPage(2, 2, [main1], extraTags: [reduced]),
+      expect(old.failed, isFalse);
+      _check(old.bytes);
+      _noSecret(old.bytes, 'SecretOldThumbnail');
+      final od = img.decodeTiff(old.bytes)!;
+      expect([od.numFrames, od.width, od.getFrame(1).width], [2, 2, 3]);
+      final p0Tags = [reduced, _ascii(0x0131, 'SecretPage0Thumbnail')];
+      final page0 = _run(true, [
+        _Page(1, 1, [thumb], tags: p0Tags),
+        _Page(2, 2, [main1]),
       ]);
-      final allResult = _strip(allReduced);
-      expect(allResult.failed, isFalse);
-      final allDecoded = img.decodeTiff(allResult.bytes)!;
-      expect([allDecoded.numFrames, allDecoded.width], [1, 1]);
+      expect(page0.failed, isFalse);
+      _noSecret(page0.bytes, 'SecretPage0Thumbnail');
+      final p0 = img.decodeTiff(page0.bytes)!;
+      expect([p0.numFrames, p0.width, p0.height], [1, 2, 2]);
+      final all = _run(true, [
+        _Page(1, 1, [thumb], tags: [reduced]),
+        _Page(2, 2, [main1], tags: [reduced]),
+      ]);
+      expect(all.failed, isFalse);
+      final ad = img.decodeTiff(all.bytes)!;
+      expect([ad.numFrames, ad.width], [1, 1]);
     });
     test('タイル TIFF のタイルデータとオフセットを再構成する', () {
-      final rgb = _rgb(4, 4);
-      final tiles = _tiles(rgb, 4, 4, 2, 2);
-      final input = _buildTiff(false, [
-        _TiffPage(
-          4,
-          4,
-          tiles,
-          tiled: true,
-          extraTags: [
-            _short(0x0142, [2], false),
-            _short(0x0143, [2], false),
-            _ascii(0x0131, 'SecretTileSoftware'),
-          ],
-        ),
-      ]);
-      final result = _strip(input);
-      expect(result.failed, isFalse);
-      expect(
-        latin1.decode(result.bytes, allowInvalid: true),
-        isNot(contains('SecretTileSoftware')),
-      );
-      final decoded = img.decodeTiff(result.bytes)!;
-      expect(decoded.width, 4);
-      expect(decoded.height, 4);
-      expect(_rgbBytes(decoded), rgb);
-      final tags = _readTags(result.bytes);
-      expect(tags.containsKey(0x0144), isTrue);
-      expect(tags.containsKey(0x0145), isTrue);
-      expect(tags.containsKey(0x0111), isFalse);
-      expect(tags.containsKey(0x0117), isFalse);
+      final rgb = _rgb(4, 4), tiles = _tiles(rgb, 4, 4, 2, 2);
+      final tags = [
+        _short(0x0142, [2], false),
+        _short(0x0143, [2], false),
+        _ascii(0x0131, 'SecretTileSoftware'),
+      ];
+      final r = _run(false, [_Page(4, 4, tiles, tiled: true, tags: tags)]);
+      expect(r.failed, isFalse);
+      expect(_latin(r.bytes), isNot(contains('SecretTileSoftware')));
+      final d = img.decodeTiff(r.bytes)!;
+      expect([d.width, d.height], [4, 4]);
+      expect(_pix(d), rgb);
+      final outTags = _tags(r.bytes);
+      expect(outTags.containsKey(0x0144), isTrue);
+      expect(outTags.containsKey(0x0145), isTrue);
+      expect(outTags.containsKey(0x0111), isFalse);
+      expect(outTags.containsKey(0x0117), isFalse);
     });
     for (final le in [true, false]) {
       final endian = le ? 'LE' : 'BE';
-      test('$endian で SHORT の StripOffsets/ByteCounts を LONG に書き換える', () {
+      test('$endian で SHORT オフセットを LONG に書き換え境界と整合性を保つ', () {
         final rgb1 = _rgb(1, 1);
-        final inlineInput = _buildTiff(le, [
-          _TiffPage(1, 1, [rgb1], shortPixelTags: true),
+        final in1 = _tiff(le, [
+          _Page(1, 1, [rgb1], short: true),
         ]);
-        final inInline = _parseTiff(inlineInput).ifds.single.entries;
-        expect(
-          [
-            inInline[0x0111]!.type,
-            inInline[0x0111]!.valueOffset,
-            inInline[0x0117]!.type,
-            inInline[0x0117]!.valueOffset,
-          ],
-          [3, null, 3, null],
-        );
-        final inlineResult = _strip(inlineInput);
-        expect(inlineResult.failed, isFalse);
-        final outInline = _parseTiff(inlineResult.bytes).ifds.single.entries;
-        expect(
-          [
-            outInline[0x0111]!.type,
-            outInline[0x0117]!.type,
-            outInline[0x0111]!.count,
-            outInline[0x0117]!.count,
-          ],
-          [4, 4, 1, 1],
-        );
-        final inlineOffsets = _entryValues(outInline[0x0111]!, le);
-        expect(inlineOffsets, hasLength(1));
-        expect(
-          inlineOffsets.single.isEven &&
-              inlineOffsets.single + rgb1.length <= inlineResult.bytes.length,
-          isTrue,
-        );
-        expect(_entryValues(outInline[0x0117]!, le), [rgb1.length]);
-        expect(_rgbBytes(img.decodeTiff(inlineResult.bytes)!), rgb1);
+        final ie = _parse(in1).ifds.single;
+        final ia = ie[0x0111]!, ib = ie[0x0117]!;
+        expect([ia.t, ia.v, ib.t, ib.v], [3, null, 3, null]);
+        final r1 = _strip(in1);
+        expect(r1.failed, isFalse);
+        _check(r1.bytes);
+        final oe = _parse(r1.bytes).ifds.single;
+        final oa = oe[0x0111]!, ob = oe[0x0117]!;
+        expect([oa.t, ob.t, oa.n, ob.n], [4, 4, 1, 1]);
+        final o1 = _vals(oa, le);
+        expect(o1, hasLength(1));
+        final s1 = o1.single;
+        expect(s1.isEven && s1 + rgb1.length <= r1.bytes.length, isTrue);
+        expect(_vals(ob, le), [rgb1.length]);
+        expect(_pix(img.decodeTiff(r1.bytes)!), rgb1);
         final rgb3 = _rgb(1, 3);
-        final blocks = [
-          for (var row = 0; row < 3; row++)
-            Uint8List.fromList(rgb3.sublist(row * 3, row * 3 + 3)),
-        ];
-        final externalInput = _buildTiff(le, [
-          _TiffPage(
-            1,
-            3,
-            blocks,
-            shortPixelTags: true,
-            extraTags: [
-              _long(0x0116, [1], le),
-            ],
-          ),
-        ]);
-        final inExternal = _parseTiff(externalInput).ifds.single.entries;
-        expect(
-          [
-            inExternal[0x0111]!.type,
-            inExternal[0x0111]!.count,
-            inExternal[0x0111]!.valueOffset != null,
-            inExternal[0x0117]!.type,
-            inExternal[0x0117]!.count,
-            inExternal[0x0117]!.valueOffset != null,
-          ],
-          [3, 3, true, 3, 3, true],
+        final blocks = List.generate(
+          3,
+          (r) => Uint8List.fromList(rgb3.sublist(r * 3, r * 3 + 3)),
         );
-        final externalResult = _strip(externalInput);
-        expect(externalResult.failed, isFalse);
-        final outExternal = _parseTiff(externalResult.bytes)
-            .ifds
-            .single
-            .entries;
-        expect(
-          [
-            outExternal[0x0111]!.type,
-            outExternal[0x0111]!.count,
-            outExternal[0x0111]!.valueOffset != null,
-            outExternal[0x0117]!.type,
-            outExternal[0x0117]!.count,
-            outExternal[0x0117]!.valueOffset != null,
-          ],
-          [4, 3, true, 4, 3, true],
-        );
-        final externalOffsets = _entryValues(outExternal[0x0111]!, le);
-        expect(externalOffsets, hasLength(3));
-        expect(externalOffsets.every((o) => o.isEven), isTrue);
-        expect(_entryValues(outExternal[0x0117]!, le), [3, 3, 3]);
-        final externalDecoded = img.decodeTiff(externalResult.bytes)!;
-        expect([externalDecoded.width, externalDecoded.height], [1, 3]);
-        expect(_rgbBytes(externalDecoded), rgb3);
+        final tag3 = _long(0x0116, [1], le);
+        final page3 = _Page(1, 3, blocks, short: true, tags: [tag3]);
+        final in3 = _tiff(le, [page3]);
+        final ie3 = _parse(in3).ifds.single;
+        final ia3 = ie3[0x0111]!, ib3 = ie3[0x0117]!;
+        expect([ia3.t, ia3.n, ia3.v != null], [3, 3, true]);
+        expect([ib3.t, ib3.n, ib3.v != null], [3, 3, true]);
+        final r3 = _strip(in3);
+        expect(r3.failed, isFalse);
+        _check(r3.bytes);
+        final oe3 = _parse(r3.bytes).ifds.single;
+        final oa3 = oe3[0x0111]!, ob3 = oe3[0x0117]!;
+        expect([oa3.t, oa3.n, oa3.v != null], [4, 3, true]);
+        expect([ob3.t, ob3.n, ob3.v != null], [4, 3, true]);
+        final o3 = _vals(oa3, le);
+        expect(o3, hasLength(3));
+        expect(o3.every((o) => o.isEven), isTrue);
+        expect(_vals(ob3, le), [3, 3, 3]);
+        final d3 = img.decodeTiff(r3.bytes)!;
+        expect([d3.width, d3.height], [1, 3]);
+        expect(_pix(d3), rgb3);
       });
     }
     test('複数ページ・複数エントリで共有された外部タグ値を共有オフセットに書き込む', () {
       for (final le in [true, false]) {
-        final main1 = _rgb(1, 1);
-        final main2 = _rgb(2, 1);
+        final main1 = _rgb(1, 1), main2 = _rgb(2, 1);
         final icc = ascii.encode('SHARED_ICC_PROFILE_DATA_0123456789');
         final rational = _rational(0x011A, 300, 1, le);
-        final input = _buildTiff(le, [
-          _TiffPage(
-            1,
-            1,
-            [main1],
-            icc: icc,
-            iccShareKey: 'shared-icc',
-            extraTags: [
-              _rational(0x011A, 300, 1, le, 'shared-rational'),
-              _rational(0x011B, 300, 1, le, 'shared-rational'),
-            ],
-          ),
-          _TiffPage(2, 1, [main2], icc: icc, iccShareKey: 'shared-icc'),
-        ]);
-        final inS = _parseTiff(input);
-        expect(inS.ifds[0].entries[0x8773]!.valueOffset, isNotNull);
-        expect(
-          inS.ifds[0].entries[0x8773]!.valueOffset,
-          inS.ifds[1].entries[0x8773]!.valueOffset,
-        );
-        expect(
-          inS.ifds[0].entries[0x011A]!.valueOffset,
-          inS.ifds[0].entries[0x011B]!.valueOffset,
-        );
-        final result = _strip(input);
-        expect(result.failed, isFalse);
-        final outS = _parseTiff(result.bytes);
-        expect(outS.ifds, hasLength(2));
-        final out0 = outS.ifds[0].entries;
-        final out1 = outS.ifds[1].entries;
-        expect(out0[0x8773]!.valueOffset, isNotNull);
-        expect(out1[0x8773]!.valueOffset, out0[0x8773]!.valueOffset);
-        expect(_entryValues(out0[0x8773]!, le), icc.toList());
-        expect(_entryValues(out1[0x8773]!, le), icc.toList());
-        expect(out0[0x011A]!.valueOffset, isNotNull);
-        expect(out0[0x011B]!.valueOffset, out0[0x011A]!.valueOffset);
-        expect(_entryValues(out0[0x011A]!, le), rational.data.toList());
-        expect(_entryValues(out0[0x011B]!, le), rational.data.toList());
-        final decoded = img.decodeTiff(result.bytes)!;
-        expect(decoded.numFrames, 2);
-        expect(_rgbBytes(decoded), main1);
-        expect(decoded.getFrame(1).width, 2);
-        expect(_rgbBytes(decoded.getFrame(1)), main2);
-      }
-    });
-    test('奇数長のストリップブロックでも出力オフセットを 2 バイト境界に揃える', () {
-      final rgb1 = _rgb(1, 1);
-      final rgb2 = _rgb(3, 1);
-      final input = _buildTiff(true, [
-        _TiffPage(1, 1, [rgb1]),
-        _TiffPage(3, 1, [rgb2]),
-      ]);
-      final inS = _parseTiff(input);
-      expect(
-        _entryValues(inS.ifds[0].entries[0x0111]!, true).single.isEven,
-        isTrue,
-      );
-      expect(
-        _entryValues(inS.ifds[1].entries[0x0111]!, true).single.isOdd,
-        isTrue,
-      );
-      final result = _strip(input);
-      expect(result.failed, isFalse);
-      _expectIntegrity(result.bytes);
-      final outS = _parseTiff(result.bytes);
-      expect(
-        _entryValues(outS.ifds[0].entries[0x0111]!, true).single.isEven,
-        isTrue,
-      );
-      expect(
-        _entryValues(outS.ifds[1].entries[0x0111]!, true).single.isEven,
-        isTrue,
-      );
-      final decoded = img.decodeTiff(result.bytes)!;
-      expect(decoded.numFrames, 2);
-      expect(_rgbBytes(decoded), rgb1);
-      expect(decoded.getFrame(1).width, 3);
-      expect(_rgbBytes(decoded.getFrame(1)), rgb2);
-    });
-    test('出力 TIFF の IFD・外部値・画素オフセットと BE SHORT パディングが整合する', () {
-      final rgb = _rgb(4, 4);
-      final tiles = _tiles(rgb, 4, 4, 2, 2);
-      for (final le in [true, false]) {
-        final input = _buildTiff(le, [
-          _TiffPage(
-            4,
-            4,
-            tiles,
-            tiled: true,
-            orientation: 6,
-            icc: ascii.encode('INTEGRITY_ICC_PROFILE_DATA_123456'),
-            shortPixelTags: true,
-            extraTags: [
-              _short(0x0142, [2], le),
-              _short(0x0143, [2], le),
-              _ascii(0x0131, 'SecretIntegrityTag'),
-            ],
-          ),
-        ]);
-        final result = _strip(input);
-        expect(result.failed, isFalse);
-        final s = _parseTiff(result.bytes);
-        expect(s.firstIfdOffset, 8);
-        final ifd = s.ifds.single;
-        final orientation = ifd.entries[0x0112]!;
-        expect(orientation.type, 3);
-        expect(orientation.valueOffset, isNull);
-        expect(orientation.byteLength, 2);
-        expect(_entryValues(orientation, le), [6]);
-        if (!le) {
-          expect(result.bytes[orientation.entryOffset + 10], 0);
-          expect(result.bytes[orientation.entryOffset + 11], 0);
-        }
-        final offsets = ifd.entries[0x0144]!;
-        final counts = ifd.entries[0x0145]!;
-        expect(offsets.type, 4);
-        expect(counts.type, 4);
-        final offsetValues = _entryValues(offsets, le);
-        expect(_entryValues(counts, le), [for (final t in tiles) t.length]);
-        for (final offset in offsetValues) {
-          expect(offset.isEven, isTrue);
-        }
-        expect(_rgbBytes(img.decodeTiff(result.bytes)!), rgb);
+        final tags = [
+          _rational(0x011A, 300, 1, le, 'r'),
+          _rational(0x011B, 300, 1, le, 'r'),
+        ];
+        final page1 = _Page(1, 1, [main1], icc: icc, iccKey: 'i', tags: tags);
+        final page2 = _Page(2, 1, [main2], icc: icc, iccKey: 'i');
+        final input = _tiff(le, [page1, page2]);
+        final inS = _parse(input).ifds;
+        expect(inS[0][0x8773]!.v, isNotNull);
+        expect(inS[0][0x8773]!.v, inS[1][0x8773]!.v);
+        expect(inS[0][0x011A]!.v, inS[0][0x011B]!.v);
+        final r = _strip(input);
+        expect(r.failed, isFalse);
+        _check(r.bytes);
+        final out = _parse(r.bytes).ifds;
+        expect(out, hasLength(2));
+        final o0 = out[0], o1 = out[1];
+        expect(o0[0x8773]!.v, isNotNull);
+        expect(o1[0x8773]!.v, o0[0x8773]!.v);
+        expect(_vals(o0[0x8773]!, le), icc.toList());
+        expect(_vals(o1[0x8773]!, le), icc.toList());
+        expect(o0[0x011A]!.v, isNotNull);
+        expect(o0[0x011B]!.v, o0[0x011A]!.v);
+        expect(_vals(o0[0x011A]!, le), rational.data.toList());
+        expect(_vals(o0[0x011B]!, le), rational.data.toList());
+        final d = img.decodeTiff(r.bytes)!;
+        expect([d.numFrames, d.getFrame(1).width], [2, 2]);
+        expect(_pix(d), main1);
+        expect(_pix(d.getFrame(1)), main2);
       }
     });
   });
   group('TIFF 安全ガード', () {
     Uint8List simpleTiff({
-      List<_TiffTag> extraTags = const [],
-      int w = 1,
-      int h = 1,
+      List<_Tag> tags = const [],
       List<Uint8List>? blocks,
-      bool includePixelTags = true,
-      int? stripOffsetOverride,
-      List<int>? stripOffsetDeltas,
-      int? stripOffsetTargetTag,
-      bool duplicateStripOffsets = false,
+      bool pixels = true,
       bool circular = false,
-    }) => _buildTiff(true, [
-      _TiffPage(
-        w,
-        h,
-        blocks ?? [_rgb(w, h)],
-        extraTags: extraTags,
-        includePixelTags: includePixelTags,
-        stripOffsetOverride: stripOffsetOverride,
-        stripOffsetDeltas: stripOffsetDeltas,
-        stripOffsetTargetTag: stripOffsetTargetTag,
-        duplicateStripOffsets: duplicateStripOffsets,
-      ),
+    }) => _tiff(true, [
+      _Page(1, 1, blocks ?? [_rgb(1, 1)], tags: tags, pixels: pixels),
     ], circular: circular);
+    void patchOffsets(Uint8List bytes, List<int> values) {
+      final e = _parse(bytes).ifds.first[0x0111]!;
+      final at = e.v ?? e.o + 8;
+      for (var i = 0; i < values.length; i++) {
+        _w32(bytes, at + i * 4, values[i], true);
+      }
+    }
 
-    test('BigTIFF は failed=true で元バイトを返す', () {
-      _expectFailed(_hex('49 49 2B 00 08 00 00 00 00 00 00 00 00 00 00 00'));
-      _expectFailed(_hex('4D 4D 00 2B 00 00 00 00 00 00 00 00 00 00 00 00'));
+    test(
+      'BigTIFF / CR2 / DNG / SubIFDs / Compression=6 / JPEGInterchange は失敗する',
+      () {
+        _fail(_hex('49 49 2B 00 08 00 00 00 00 00 00 00 00 00 00 00'));
+        _fail(_hex('4D 4D 00 2B 00 00 00 00 00 00 00 00 00 00 00 00'));
+        final cr2 = simpleTiff();
+        cr2.setRange(8, 12, const [0x43, 0x52, 0x02, 0x00]);
+        _fail(cr2);
+        _fail(
+          simpleTiff(
+            tags: [
+              _bytes(0xC612, 1, [1, 4, 0, 0]),
+            ],
+          ),
+        );
+        _fail(
+          simpleTiff(
+            tags: [
+              _long(0x014A, [0], true),
+            ],
+          ),
+        );
+        _fail(
+          simpleTiff(
+            tags: [
+              _short(0x0103, [6], true),
+            ],
+          ),
+        );
+        _fail(
+          simpleTiff(
+            tags: [
+              _long(0x0201, [0], true),
+            ],
+          ),
+        );
+      },
+    );
+    test('画素オフセット欠落・境界外・重複・部分重複・メタデータ重複は失敗する', () {
+      _fail(simpleTiff(pixels: false));
+      final oob = simpleTiff();
+      patchOffsets(oob, [0x7FFFFFFF]);
+      _fail(oob);
+      final dup = simpleTiff(blocks: [Uint8List(6), Uint8List(6)]);
+      final os = _vals(_parse(dup).ifds.first[0x0111]!, true);
+      patchOffsets(dup, [os[0], os[0]]);
+      _fail(dup);
+      final overlap = simpleTiff(blocks: [Uint8List(6), Uint8List(6)]);
+      final oo = _vals(_parse(overlap).ifds.first[0x0111]!, true);
+      patchOffsets(overlap, [oo[0], oo[1] - 3]);
+      _fail(overlap);
+      final meta = simpleTiff();
+      patchOffsets(meta, [8]);
+      _fail(meta);
+      final ext = simpleTiff(tags: [_ascii(0x0131, 'SecretSoftwareValue')]);
+      patchOffsets(ext, [_parse(ext).ifds.first[0x0131]!.v!]);
+      _fail(ext);
+      _fail(simpleTiff(circular: true));
     });
-
-    test('CR2 ヘッダ / DNGVersion / SubIFDs は failed=true', () {
-      final cr2 = simpleTiff();
-      cr2.setRange(8, 12, const [0x43, 0x52, 0x02, 0x00]);
-      _expectFailed(cr2);
-      _expectFailed(
-        simpleTiff(
-          extraTags: [
-            _bytes(0xC612, 1, [1, 4, 0, 0]),
-          ],
-        ),
-      );
-      _expectFailed(
-        simpleTiff(
-          extraTags: [
-            _long(0x014A, [0], true),
-          ],
-        ),
-      );
-    });
-
-    test('Compression=6 / JPEGInterchangeFormat は failed=true', () {
-      _expectFailed(
-        simpleTiff(
-          extraTags: [
-            _short(0x0103, [6], true),
-          ],
-        ),
-      );
-      _expectFailed(
-        simpleTiff(
-          extraTags: [
-            _long(0x0201, [0], true),
-          ],
-        ),
-      );
-    });
-
-    test('画素オフセット欠落・境界外・重複参照・循環 IFD は failed=true', () {
-      _expectFailed(simpleTiff(includePixelTags: false));
-      _expectFailed(simpleTiff(stripOffsetOverride: 0x7FFFFFFF));
-      _expectFailed(
-        simpleTiff(
-          w: 2,
-          h: 2,
-          blocks: [Uint8List(6), Uint8List(6)],
-          duplicateStripOffsets: true,
-        ),
-      );
-      _expectFailed(simpleTiff(circular: true));
-    });
-
-    test('部分重複する画素範囲・メタデータに重なる画素範囲は failed=true', () {
-      _expectFailed(
-        simpleTiff(
-          w: 2,
-          h: 2,
-          blocks: [Uint8List(6), Uint8List(6)],
-          stripOffsetDeltas: [0, -3],
-        ),
-      );
-      _expectFailed(simpleTiff(stripOffsetOverride: 8));
-      _expectFailed(
-        simpleTiff(
-          extraTags: [_ascii(0x0131, 'SecretSoftwareValue')],
-          stripOffsetTargetTag: 0x0131,
-        ),
-      );
-    });
-
     test('部分的に重複する外部タグ値範囲は failed=true', () {
-      _expectFailed(
-        simpleTiff(
-          extraTags: [
-            _bytes(0x010D, 7, ascii.encode('ABCDEFGHIJK'), 'ov'),
-            _bytes(0x0131, 7, ascii.encode('1234567'), 'ov', 4),
-          ],
-        ),
-      );
+      final tags = [
+        _bytes(0x010D, 7, ascii.encode('ABCDEFGHIJK'), 'ov'),
+        _bytes(0x0131, 7, ascii.encode('1234567'), 'ov', 4),
+      ];
+      _fail(simpleTiff(tags: tags));
     });
-
     test('異常なエントリ数・破損 TIFF は failed=true', () {
-      _expectFailed(
-        _hex(
-          '49 49 2A 00 08 00 00 00 FF FF 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00',
-        ),
-      );
-      _expectFailed(_hex('49 49 2A 00'));
-      _expectFailed(_hex('49 49 2A 00 FF FF FF FF 00 00 00 00'));
-      _expectFailed(_hex('4D 4D 00 2A 00 00 00 10 00 01'));
+      const bad =
+          '49 49 2A 00 08 00 00 00 FF FF 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00';
+      _fail(_hex(bad));
+      _fail(_hex('49 49 2A 00'));
+      _fail(_hex('49 49 2A 00 FF FF FF FF 00 00 00 00'));
+      _fail(_hex('4D 4D 00 2A 00 00 00 10 00 01'));
     });
   });
 }

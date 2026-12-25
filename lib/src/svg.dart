@@ -5,169 +5,152 @@ part of 'image_tools.dart';
 const _maxSvgEmbeddedDepth = 4, _maxSvgElementDepth = 1024;
 const _xlinkNamespace = 'http://www.w3.org/1999/xlink';
 const _xmlWhitespace = <int>{0x20, 0x09, 0x0A, 0x0D};
-const Set<String> _supportedSvgImageSubtypes = {
-  'jpeg',
-  'jpg',
-  'png',
-  'webp',
-  'tiff',
-  'tif',
-  'svg+xml',
-};
+const _svgImageTypes = {'jpeg', 'jpg', 'png', 'webp', 'tiff', 'tif', 'svg+xml'};
+const _metadataPrefixes = {'inkscape', 'sodipodi', 'dc', 'cc', 'rdf', 'xmp'};
 
-enum _SvgEncoding { utf8, u16le, u16be, u32le, u32be }
-
-typedef _SvgDecodedText = ({String text, _SvgEncoding encoding});
-
-_SvgDecodedText _svgDecoded(String text, _SvgEncoding encoding) =>
-    (text: text, encoding: encoding);
-
-bool _hasNulByte(Uint8List bytes, int start) => bytes.indexOf(0, start) >= 0;
-
-String _decodeSvgUtf16(Uint8List b, int start, bool bigEndian) {
-  final units = <int>[
-    for (var i = start; i + 1 < b.length; i += 2)
-      bigEndian ? (b[i] << 8) | b[i + 1] : b[i] | (b[i + 1] << 8),
+List<int> _decodeSvgPrefix(Uint8List b, int start, int width, bool be) {
+  final end = b.length < 1024 ? b.length : 1024;
+  return [
+    for (var i = start; i + width <= end; i += width)
+      [for (var j = 0; j < width; j++) b[be ? i + j : i + width - 1 - j]]
+          .reduce((a, x) => (a << 8) | x),
   ];
-  return String.fromCharCodes(units);
 }
 
-String _decodeSvgUtf32(Uint8List b, int start, bool bigEndian) {
-  final units = <int>[];
-  for (var i = start; i + 3 < b.length; i += 4) {
-    final cp = bigEndian
-        ? (b[i] << 24) | (b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]
-        : b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24);
-    if (cp < 0 || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
-      units.add(0xFFFD);
-    } else if (cp <= 0xFFFF) {
-      units.add(cp);
-    } else {
-      final v = cp - 0x10000;
-      units
-        ..add(0xD800 + (v >> 10))
-        ..add(0xDC00 + (v & 0x3FF));
+bool _startsAscii(List<int> c, int i, String s, [bool ignoreCase = false]) {
+  if (i + s.length > c.length) return false;
+  for (var j = 0; j < s.length; j++) {
+    var a = c[i + j];
+    var b = s.codeUnitAt(j);
+    if (ignoreCase) {
+      if (a >= 0x41 && a <= 0x5A) a += 0x20;
+      if (b >= 0x41 && b <= 0x5A) b += 0x20;
+    }
+    if (a != b) return false;
+  }
+  return true;
+}
+
+int _findAscii(List<int> c, int start, String s) {
+  outer:
+  for (var i = start; i + s.length <= c.length; i++) {
+    for (var j = 0; j < s.length; j++) {
+      if (c[i + j] != s.codeUnitAt(j)) continue outer;
+    }
+    return i;
+  }
+  return -1;
+}
+
+int _skipSvgDoctype(List<int> c, int start) {
+  var subset = false;
+  for (var i = start; i < c.length; i++) {
+    final ch = c[i];
+    if (ch == 0x22 || ch == 0x27) {
+      while (++i < c.length && c[i] != ch) {}
+      if (i >= c.length) return -1;
+    } else if (_startsAscii(c, i, '<!--') || _startsAscii(c, i, '<?')) {
+      final comment = c[i + 1] == 0x21;
+      i = _findAscii(c, i + (comment ? 4 : 2), comment ? '-->' : '?>');
+      if (i < 0) return -1;
+      i += comment ? 2 : 1;
+    } else if (ch == 0x5B) {
+      subset = true;
+    } else if (ch == 0x5D) {
+      subset = false;
+    } else if (ch == 0x3E && !subset) {
+      return i + 1;
     }
   }
-  return String.fromCharCodes(units);
+  return -1;
 }
 
-_SvgDecodedText? _decodeSvgText(Uint8List b) {
-  if (b.isEmpty) return null;
-  if (_hasPrefix(b, const [0, 0, 0xFE, 0xFF])) {
-    return _svgDecoded(_decodeSvgUtf32(b, 4, true), _SvgEncoding.u32be);
+bool _svgRootIsSvg(List<int> c, [int start = 0]) {
+  var i = start;
+  while (true) {
+    for (; i < c.length && _xmlWhitespace.contains(c[i]); i++) {}
+    if (i + 1 >= c.length || c[i] != 0x3C) return false;
+    final next = c[i + 1];
+    if (next == 0x3F || _startsAscii(c, i, '<!--')) {
+      final comment = next == 0x21;
+      i = _findAscii(c, i + (comment ? 4 : 2), comment ? '-->' : '?>');
+      if (i < 0) return false;
+      i += comment ? 3 : 2;
+    } else if (next == 0x21) {
+      if (!_startsAscii(c, i, '<!DOCTYPE', true) ||
+          i + 9 >= c.length ||
+          !_xmlWhitespace.contains(c[i + 9])) {
+        return false;
+      }
+      i = _skipSvgDoctype(c, i + 9);
+      if (i < 0) return false;
+    } else {
+      final nameStart = i + 1;
+      var localStart = nameStart;
+      var k = nameStart;
+      while (k < c.length) {
+        final ch = c[k];
+        if (_xmlWhitespace.contains(ch) || ch == 0x3E || ch == 0x2F) break;
+        if (ch == 0x3A) localStart = k + 1;
+        k++;
+      }
+      if (k >= c.length || k - localStart != 3) return false;
+      return _startsAscii(c, localStart, 'svg');
+    }
   }
-  if (_hasPrefix(b, const [0xFF, 0xFE, 0, 0])) {
-    return _svgDecoded(_decodeSvgUtf32(b, 4, false), _SvgEncoding.u32le);
-  }
-  if (_hasPrefix(b, const [0xEF, 0xBB, 0xBF])) {
-    if (_hasNulByte(b, 3)) return null;
-    final text = latin1.decode(Uint8List.sublistView(b, 3));
-    return _svgDecoded(text, _SvgEncoding.utf8);
-  }
-  if (_hasPrefix(b, const [0xFE, 0xFF])) {
-    return _svgDecoded(_decodeSvgUtf16(b, 2, true), _SvgEncoding.u16be);
-  }
-  if (_hasPrefix(b, const [0xFF, 0xFE])) {
-    return _svgDecoded(_decodeSvgUtf16(b, 2, false), _SvgEncoding.u16le);
-  }
-  // BOM なしの UTF-16 / UTF-32 パターン。
-  final x0 = b[0];
-  final x1 = b.length > 1 ? b[1] : -1;
-  final x2 = b.length > 2 ? b[2] : -1;
-  final x3 = b.length > 3 ? b[3] : -1;
-  if (x0 == 0 && x1 == 0 && x2 == 0 && x3 > 0) {
-    return _svgDecoded(_decodeSvgUtf32(b, 0, true), _SvgEncoding.u32be);
-  }
-  if (x0 > 0 && x1 == 0 && x2 == 0 && x3 == 0) {
-    return _svgDecoded(_decodeSvgUtf32(b, 0, false), _SvgEncoding.u32le);
-  }
-  if (x0 == 0 && x1 > 0) {
-    return _svgDecoded(_decodeSvgUtf16(b, 0, true), _SvgEncoding.u16be);
-  }
-  if (x0 > 0 && x1 == 0) {
-    return _svgDecoded(_decodeSvgUtf16(b, 0, false), _SvgEncoding.u16le);
-  }
-  if (_hasNulByte(b, 0)) return null;
-  return _svgDecoded(latin1.decode(b), _SvgEncoding.utf8);
 }
 
 bool _isSvg(Uint8List bytes) {
-  final decoded = _decodeSvgText(bytes);
-  if (decoded == null) return false;
-  final text = decoded.text;
-  var i = 0;
-  while (i < text.length && _xmlWhitespace.contains(text.codeUnitAt(i))) {
-    i++;
+  if (bytes.isEmpty) return false;
+  if (_hasPrefix(bytes, const [0, 0, 0xFE, 0xFF])) {
+    return _svgRootIsSvg(_decodeSvgPrefix(bytes, 4, 4, true));
   }
-  if (i >= text.length || text.codeUnitAt(i) != 0x3C) return false;
-  try {
-    for (final event in parseEvents(
-      text,
-      validateDocument: true,
-      withLocation: true,
-    )) {
-      switch (event) {
-        case XmlDeclarationEvent():
-        case XmlDoctypeEvent():
-        case XmlProcessingEvent():
-        case XmlCommentEvent():
-          continue;
-        case XmlTextEvent():
-          final start = event.start;
-          final stop = event.stop;
-          if (start == null || stop == null) return false;
-          for (var j = start; j < stop; j++) {
-            if (!_xmlWhitespace.contains(text.codeUnitAt(j))) return false;
-          }
-          continue;
-        case XmlStartElementEvent():
-          return event.localName == 'svg';
-        default:
-          return false;
-      }
-    }
-  } on Object {
-    return false;
+  if (_hasPrefix(bytes, const [0xFF, 0xFE, 0, 0])) {
+    return _svgRootIsSvg(_decodeSvgPrefix(bytes, 4, 4, false));
   }
-  return false;
+  if (_hasPrefix(bytes, const [0xFE, 0xFF])) {
+    return _svgRootIsSvg(_decodeSvgPrefix(bytes, 2, 2, true));
+  }
+  if (_hasPrefix(bytes, const [0xFF, 0xFE])) {
+    return _svgRootIsSvg(_decodeSvgPrefix(bytes, 2, 2, false));
+  }
+  final start = _hasPrefix(bytes, const [0xEF, 0xBB, 0xBF]) ? 3 : 0;
+  return _svgRootIsSvg(bytes, start) && bytes.indexOf(0, start) < 0;
 }
 
 bool _isMetadataNamespaceUri(String? uri) {
   if (uri == null) return false;
-  final normalized = uri.trim();
-  return normalized == 'http://www.inkscape.org/namespaces/inkscape' ||
-      normalized == 'http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd' ||
-      normalized == 'http://www.w3.org/1999/02/22-rdf-syntax-ns#' ||
-      normalized == 'http://purl.org/dc/elements/1.1/' ||
-      normalized == 'http://creativecommons.org/ns#' ||
-      normalized == 'adobe:ns:meta/' ||
-      normalized.startsWith('http://ns.adobe.com/xap/1.0/') ||
-      normalized.contains('AdobeIllustrator');
+  final n = uri.trim();
+  return n == 'http://www.inkscape.org/namespaces/inkscape' ||
+      n == 'http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd' ||
+      n == 'http://www.w3.org/1999/02/22-rdf-syntax-ns#' ||
+      n == 'http://purl.org/dc/elements/1.1/' ||
+      n == 'http://creativecommons.org/ns#' ||
+      n == 'adobe:ns:meta/' ||
+      n.startsWith('http://ns.adobe.com/xap/1.0/') ||
+      n.contains('AdobeIllustrator');
 }
-
-const _metadataPrefixes = 'inkscape sodipodi dc cc rdf xmp';
-
-bool _isMetadataPrefix(String? prefix) =>
-    prefix != null && ' $_metadataPrefixes '.contains(' $prefix ');
 
 bool _isRemovedSvgElement(XmlStartElementEvent e) {
   final prefix = e.namespacePrefix ?? '';
   final local = e.localName;
-  if (_isMetadataNamespaceUri(e.namespaceUri)) return true;
-  if (prefix.isNotEmpty && _isMetadataPrefix(prefix)) return true;
-  if (local == 'metadata' || local == 'RDF') return true;
-  if (prefix == 'i' && local.toLowerCase().startsWith('pgf')) return true;
-  return local == 'title' || local == 'desc';
+  return _isMetadataNamespaceUri(e.namespaceUri) ||
+      _metadataPrefixes.contains(prefix) ||
+      local == 'metadata' ||
+      local == 'RDF' ||
+      (prefix == 'i' && local.toLowerCase().startsWith('pgf')) ||
+      local == 'title' ||
+      local == 'desc';
 }
 
 bool _isRemovedSvgAttribute(XmlEventAttribute a) {
   if (a.name == 'xmlns' || a.namespacePrefix == 'xmlns') {
-    return (a.namespacePrefix == 'xmlns' && _isMetadataPrefix(a.localName)) ||
+    return (a.namespacePrefix == 'xmlns' &&
+            _metadataPrefixes.contains(a.localName)) ||
         _isMetadataNamespaceUri(a.value.trim());
   }
   return _isMetadataNamespaceUri(a.namespaceUri) ||
-      _isMetadataPrefix(a.namespacePrefix);
+      _metadataPrefixes.contains(a.namespacePrefix);
 }
 
 bool _isSvgHrefAttribute(XmlEventAttribute a) =>
@@ -176,288 +159,68 @@ bool _isSvgHrefAttribute(XmlEventAttribute a) =>
         a.namespacePrefix == 'xlink' ||
         a.namespaceUri?.trim() == _xlinkNamespace);
 
-bool _isSvgQuote(int c) => c == 0x22 || c == 0x27;
+final _invalidPercentPattern = RegExp(r'%(?![0-9a-fA-F]{2})');
+final _svgWhitespacePattern = RegExp(r'\s+');
 
-bool _isSvgTagNameChar(int c) =>
-    !_xmlWhitespace.contains(c) &&
-    c != 0x3C &&
-    c != 0x3E &&
-    c != 0x2F &&
-    c != 0x3D &&
-    c != 0x22 &&
-    c != 0x27 &&
-    c != 0x3F;
-
-bool _startsWithIgnoreCase(String text, String prefix, int index) {
-  if (index + prefix.length > text.length) return false;
-  for (var i = 0; i < prefix.length; i++) {
-    var a = text.codeUnitAt(index + i);
-    var b = prefix.codeUnitAt(i);
-    if (a >= 0x41 && a <= 0x5A) a += 0x20;
-    if (b >= 0x41 && b <= 0x5A) b += 0x20;
-    if (a != b) return false;
-  }
-  return true;
-}
-
-void _validateSvgStartTag(String raw) {
-  if (raw.length < 3 || raw.codeUnitAt(0) != 0x3C) {
-    throw const FormatException('invalid start tag');
-  }
-  var i = 1;
-  final nameStart = i;
-  while (i < raw.length && _isSvgTagNameChar(raw.codeUnitAt(i))) {
-    i++;
-  }
-  if (i == nameStart) throw const FormatException('missing element name');
-  while (true) {
-    if (i >= raw.length) {
-      throw const FormatException('unterminated start tag');
-    }
-    final c = raw.codeUnitAt(i);
-    if (c == 0x3E) {
-      if (i + 1 != raw.length) {
-        throw const FormatException('trailing content in start tag');
-      }
-      return;
-    }
-    if (c == 0x2F) {
-      if (i + 2 != raw.length || raw.codeUnitAt(i + 1) != 0x3E) {
-        throw const FormatException('invalid self-closing tag');
-      }
-      return;
-    }
-    if (!_xmlWhitespace.contains(c)) {
-      throw const FormatException('expected whitespace before attribute');
-    }
-    while (i < raw.length && _xmlWhitespace.contains(raw.codeUnitAt(i))) {
-      i++;
-    }
-    if (i >= raw.length) {
-      throw const FormatException('unterminated start tag');
-    }
-    final next = raw.codeUnitAt(i);
-    if (next == 0x3E) {
-      if (i + 1 != raw.length) {
-        throw const FormatException('trailing content in start tag');
-      }
-      return;
-    }
-    if (next == 0x2F) {
-      if (i + 2 != raw.length || raw.codeUnitAt(i + 1) != 0x3E) {
-        throw const FormatException('invalid self-closing tag');
-      }
-      return;
-    }
-    final attrStart = i;
-    while (i < raw.length && _isSvgTagNameChar(raw.codeUnitAt(i))) {
-      i++;
-    }
-    if (i == attrStart) {
-      throw const FormatException('invalid attribute name');
-    }
-    while (i < raw.length && _xmlWhitespace.contains(raw.codeUnitAt(i))) {
-      i++;
-    }
-    if (i >= raw.length || raw.codeUnitAt(i) != 0x3D) {
-      throw const FormatException('missing attribute equals');
-    }
-    i++;
-    while (i < raw.length && _xmlWhitespace.contains(raw.codeUnitAt(i))) {
-      i++;
-    }
-    if (i >= raw.length) {
-      throw const FormatException('missing attribute value');
-    }
-    final quote = raw.codeUnitAt(i);
-    if (!_isSvgQuote(quote)) {
-      throw const FormatException('unquoted attribute value');
-    }
-    i++;
-    while (i < raw.length && raw.codeUnitAt(i) != quote) {
-      if (raw.codeUnitAt(i) == 0x3C) {
-        throw const FormatException('invalid < in attribute value');
-      }
-      i++;
-    }
-    if (i >= raw.length) {
-      throw const FormatException('unterminated attribute value');
-    }
-    i++;
-    if (i < raw.length) {
-      final separator = raw.codeUnitAt(i);
-      if (!_xmlWhitespace.contains(separator) &&
-          separator != 0x3E &&
-          separator != 0x2F) {
-        throw const FormatException('expected whitespace between attributes');
-      }
-    }
-  }
-}
-
-void _validateSvgXmlDeclaration(String text) {
-  var i = 0;
-  while (i < text.length && _xmlWhitespace.contains(text.codeUnitAt(i))) {
-    i++;
-  }
-  if (!_startsWithIgnoreCase(text, '<?xml', i)) return;
-  final afterName = i + 5;
-  if (afterName < text.length) {
-    final c = text.codeUnitAt(afterName);
-    if (!(_xmlWhitespace.contains(c) || c == 0x3F)) return;
-  }
-  final end = text.indexOf('?>', afterName);
-  if (end < 0) {
-    throw const FormatException('unterminated XML declaration');
-  }
-  var j = afterName;
-  while (j < end) {
-    while (j < end && _xmlWhitespace.contains(text.codeUnitAt(j))) {
-      j++;
-    }
-    if (j >= end) break;
-    final nameStart = j;
-    while (j < end && _isSvgTagNameChar(text.codeUnitAt(j))) {
-      j++;
-    }
-    if (j == nameStart) {
-      throw const FormatException('invalid XML declaration');
-    }
-    final name = text.substring(nameStart, j);
-    while (j < end && _xmlWhitespace.contains(text.codeUnitAt(j))) {
-      j++;
-    }
-    if (j >= end || text.codeUnitAt(j) != 0x3D) {
-      throw const FormatException('invalid XML declaration');
-    }
-    j++;
-    while (j < end && _xmlWhitespace.contains(text.codeUnitAt(j))) {
-      j++;
-    }
-    if (j >= end) {
-      throw const FormatException('invalid XML declaration');
-    }
-    final quote = text.codeUnitAt(j);
-    if (!_isSvgQuote(quote)) {
-      throw const FormatException('invalid XML declaration');
-    }
-    j++;
-    final valueStart = j;
-    while (j < end && text.codeUnitAt(j) != quote) {
-      j++;
-    }
-    if (j >= end) {
-      throw const FormatException('invalid XML declaration');
-    }
-    final value = text.substring(valueStart, j);
-    j++;
-    if (name.toLowerCase() == 'encoding') {
-      final normalized = value.trim().toLowerCase();
-      if (normalized != 'utf-8' && normalized != 'utf8') {
-        throw const FormatException('unsupported SVG encoding');
-      }
-    }
-    if (j < end && !_xmlWhitespace.contains(text.codeUnitAt(j))) {
-      throw const FormatException('invalid XML declaration');
-    }
-  }
-}
-
-int _hexDigit(int c) {
-  if (c >= 0x30 && c <= 0x39) return c - 0x30;
-  final lower = c | 0x20;
-  if (lower >= 0x61 && lower <= 0x66) return lower - 0x61 + 10;
-  return -1;
-}
-
-Uint8List _percentDecodeToBytes(String value) {
-  if (!value.contains('%')) return Uint8List.fromList(utf8.encode(value));
-  final out = BytesBuilder(copy: false);
-  var start = 0;
-  for (var i = 0; i < value.length; i++) {
-    if (value.codeUnitAt(i) != 0x25) continue;
-    if (i > start) out.add(utf8.encode(value.substring(start, i)));
-    if (i + 2 >= value.length) throw _invalidPercent;
-    final hi = _hexDigit(value.codeUnitAt(i + 1));
-    final lo = _hexDigit(value.codeUnitAt(i + 2));
-    if (hi < 0 || lo < 0) throw _invalidPercent;
-    out.addByte((hi << 4) | lo);
-    i += 2;
-    start = i + 1;
-  }
-  if (start < value.length) out.add(utf8.encode(value.substring(start)));
-  return out.toBytes();
-}
-
-const _invalidPercent = FormatException('invalid percent escape');
-
-({String value, bool rewritten}) _sanitizeSvgDataUri(String value, int depth) {
-  final unchanged = (value: value, rewritten: false);
-  final trimmed = value.trim();
-  if (trimmed.length < 5 || trimmed.substring(0, 5).toLowerCase() != 'data:') {
-    return unchanged;
-  }
-  final comma = trimmed.indexOf(',');
-  if (comma < 0) return unchanged;
-  final parts = trimmed.substring(5, comma).split(';');
-  final mime = parts.isNotEmpty ? parts[0].trim().toLowerCase() : '';
-  if (!mime.startsWith('image/')) return unchanged;
-  final isBase64 = parts
-      .skip(1)
-      .any((part) => part.trim().toLowerCase() == 'base64');
-  final subtype = mime.substring(6);
-  final payload = trimmed.substring(comma + 1);
-  final supported = _supportedSvgImageSubtypes.contains(subtype);
+String _sanitizeSvgDataUri(String value, int depth) {
+  final s = value.trim();
+  final comma = s.indexOf(',');
+  if (comma < 5 || s.substring(0, 5).toLowerCase() != 'data:') return value;
+  final parts = s.substring(5, comma).toLowerCase().split(';');
+  final mime = parts.first.trim();
+  if (!mime.startsWith('image/')) return value;
+  final supported = _svgImageTypes.contains(mime.substring(6));
+  final payload = s.substring(comma + 1);
   final Uint8List decoded;
-  if (isBase64) {
-    final text = latin1.decode(_percentDecodeToBytes(payload));
-    final cleaned = text.replaceAll(RegExp(r'\s+'), '');
-    if (!RegExp(r'^[A-Za-z0-9+/=_-]*$').hasMatch(cleaned)) {
-      throw const FormatException('invalid base64 embedded image');
-    }
+  if (parts.skip(1).any((p) => p.trim() == 'base64')) {
     try {
-      decoded = base64.decode(base64.normalize(cleaned));
-    } on FormatException {
+      final t = Uri.decodeComponent(payload)
+          .replaceAll(_svgWhitespacePattern, '');
+      decoded = base64.decode(base64.normalize(t));
+    } on Object {
       throw const FormatException('invalid base64 embedded image');
     }
   } else {
-    if (!supported) return unchanged;
-    decoded = _percentDecodeToBytes(payload);
+    if (!supported) return value;
+    if (_invalidPercentPattern.hasMatch(payload)) {
+      throw const FormatException('invalid percent escape');
+    }
+    decoded = UriData.parse('data:application/octet-stream,$payload')
+        .contentAsBytes();
   }
-  if (!supported) return unchanged;
+  if (!supported) return value;
   if (depth + 1 > _maxSvgEmbeddedDepth) throw _embeddedSvgDepth;
   if (!_isSupportedImage(decoded)) throw _unsupportedEmbeddedImage;
   final result = _stripImageMetadataWithDepth(decoded, depth + 1);
   if (result.failed) throw _failedEmbeddedImage;
-  return (
-    value: 'data:$mime;base64,${base64.encode(result.bytes)}',
-    rewritten: true,
-  );
+  return 'data:$mime;base64,${base64.encode(result.bytes)}';
 }
 
+const _svgNestingError = FormatException('SVG element nesting too deep');
 const _embeddedSvgDepth = FormatException('embedded SVG depth exceeded');
 const _unsupportedEmbeddedImage = FormatException('unsupported embedded image');
 const _failedEmbeddedImage = FormatException('embedded image failed');
 
 void _writeSvgAttribute(StringBuffer out, XmlEventAttribute a, String value) {
-  final quoted = defaultEntityMapping.encodeAttributeValueWithQuotes(
-    value,
-    a.attributeType,
+  out.write(
+    ' ${a.name}=${defaultEntityMapping.encodeAttributeValueWithQuotes(value, a.attributeType)}',
   );
-  out.write(' ${a.name}=$quoted');
 }
 
+const _svgDepthError = FormatException('SVG recursion depth exceeded');
+const _unsupportedSvgEncoding = FormatException('unsupported SVG encoding');
+const _invalidXmlDeclaration = FormatException('invalid XML declaration');
+
 Uint8List _sanitizeSvg(Uint8List bytes, int depth) {
-  if (depth > _maxSvgEmbeddedDepth) {
-    throw const FormatException('SVG recursion depth exceeded');
-  }
-  final detected = _decodeSvgText(bytes);
-  if (detected == null || detected.encoding != _SvgEncoding.utf8) {
-    throw const FormatException('unsupported SVG encoding');
+  if (depth > _maxSvgEmbeddedDepth) throw _svgDepthError;
+  if (_hasPrefix(bytes, const [0, 0, 0xFE, 0xFF]) ||
+      _hasPrefix(bytes, const [0xFF, 0xFE, 0, 0]) ||
+      _hasPrefix(bytes, const [0xFE, 0xFF]) ||
+      _hasPrefix(bytes, const [0xFF, 0xFE])) {
+    throw _unsupportedSvgEncoding;
   }
   var text = utf8.decode(bytes);
   if (text.startsWith('\uFEFF')) text = text.substring(1);
-  _validateSvgXmlDeclaration(text);
   final out = StringBuffer();
   final stack = <bool>[];
   bool insideRemoved() => stack.isNotEmpty && stack.last;
@@ -466,47 +229,34 @@ Uint8List _sanitizeSvg(Uint8List bytes, int depth) {
     withNamespace: true,
     validateDocument: true,
     validateNesting: true,
-    withLocation: true,
   );
   for (final event in events) {
     switch (event) {
       case XmlDeclarationEvent():
-        for (final attr in event.attributes) {
-          if (attr.name.toLowerCase() != 'encoding') continue;
-          final normalized = attr.value.trim().toLowerCase();
-          if (normalized != 'utf-8' && normalized != 'utf8') {
-            throw const FormatException('unsupported SVG encoding');
-          }
+        for (final a in event.attributes) {
+          if (a.name.toLowerCase() != 'encoding') continue;
+          final v = a.value.trim().toLowerCase();
+          if (v != 'utf-8' && v != 'utf8') throw _unsupportedSvgEncoding;
         }
         out.write(event);
-      case XmlDoctypeEvent():
-        if (!insideRemoved()) out.write(event);
       case XmlProcessingEvent():
+        if (event.target.toLowerCase() == 'xml') throw _invalidXmlDeclaration;
+        if (!insideRemoved()) out.write(event);
+      case XmlDoctypeEvent() || XmlCDATAEvent() || XmlTextEvent():
         if (!insideRemoved()) out.write(event);
       case XmlCommentEvent():
         break;
-      case XmlCDATAEvent():
-        if (!insideRemoved()) out.write(event);
-      case XmlTextEvent():
-        if (!insideRemoved()) out.write(event);
       case XmlStartElementEvent():
-        if (stack.length >= _maxSvgElementDepth) {
-          throw const FormatException('SVG element nesting too deep');
-        }
-        if (event.start != null && event.stop != null) {
-          _validateSvgStartTag(text.substring(event.start!, event.stop!));
-        }
+        if (stack.length >= _maxSvgElementDepth) throw _svgNestingError;
         final removed = insideRemoved() || _isRemovedSvgElement(event);
         if (!removed) {
-          out
-            ..write('<')
-            ..write(event.name);
+          out.write('<${event.name}');
           for (final attr in event.attributes) {
             if (_isRemovedSvgAttribute(attr)) continue;
-            final sanitized = _isSvgHrefAttribute(attr)
+            final value = _isSvgHrefAttribute(attr)
                 ? _sanitizeSvgDataUri(attr.value, depth)
-                : (value: attr.value, rewritten: false);
-            _writeSvgAttribute(out, attr, sanitized.value);
+                : attr.value;
+            _writeSvgAttribute(out, attr, value);
           }
           out.write(event.isSelfClosing ? '/>' : '>');
         }
@@ -515,8 +265,6 @@ Uint8List _sanitizeSvg(Uint8List bytes, int depth) {
         if (!stack.removeLast()) out.write(event);
     }
   }
-  if (stack.isNotEmpty) {
-    throw const FormatException('unclosed SVG element');
-  }
+  if (stack.isNotEmpty) throw const FormatException('unclosed SVG element');
   return Uint8List.fromList(utf8.encode(out.toString()));
 }
