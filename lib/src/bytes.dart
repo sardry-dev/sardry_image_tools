@@ -29,6 +29,20 @@ bool _isWebp(Uint8List bytes) =>
     bytes[10] == 0x42 &&
     bytes[11] == 0x50;
 
+/// Classic TIFF (`II`/`MM` + 42) と BigTIFF (`II`/`MM` + 43) を検知する。
+bool _isTiff(Uint8List bytes) {
+  if (bytes.length < 4) return false;
+  if (bytes[0] == 0x49 && bytes[1] == 0x49) {
+    return (bytes[2] == 0x2A && bytes[3] == 0x00) ||
+        (bytes[2] == 0x2B && bytes[3] == 0x00);
+  }
+  if (bytes[0] == 0x4D && bytes[1] == 0x4D) {
+    return (bytes[2] == 0x00 && bytes[3] == 0x2A) ||
+        (bytes[2] == 0x00 && bytes[3] == 0x2B);
+  }
+  return false;
+}
+
 bool _hasPrefix(Uint8List bytes, List<int> prefix) {
   if (bytes.length < prefix.length) return false;
   for (var i = 0; i < prefix.length; i++) {
@@ -80,6 +94,16 @@ int _readU32LE(Uint8List b, int o) =>
     (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) & 0xFFFFFFFF;
 
 int _readU16LE(Uint8List b, int o) => b[o] | (b[o + 1] << 8);
+
+void _writeU16BE(Uint8List b, int o, int v) {
+  b[o] = (v >> 8) & 0xFF;
+  b[o + 1] = v & 0xFF;
+}
+
+void _writeU16LE(Uint8List b, int o, int v) {
+  b[o] = v & 0xFF;
+  b[o + 1] = (v >> 8) & 0xFF;
+}
 
 void _writeU32BE(Uint8List b, int o, int v) {
   b[o] = (v >> 24) & 0xFF;

@@ -1,9 +1,9 @@
 # sardry_image_tools
 
 sardry の画像添付前処理をまとめた Flutter プラグインです。
-画像メタデータ（EXIF / XMP / IPTC / コメント等）のロスレス除去、HEIC 判定、
-OS の画像デコーダを使った HEIC → JPEG 変換、静止画の自動リサイズ、
-添付ファイルの前処理を提供します。
+画像メタデータ（EXIF / XMP / IPTC / コメント等）のロスレス除去（JPEG / PNG /
+WebP / TIFF / SVG 対応）、HEIC 判定、OS の画像デコーダを使った HEIC → JPEG 変換、
+静止画の自動リサイズ、添付ファイルの前処理を提供します。
 
 ## Android ネイティブ実装
 
@@ -42,10 +42,29 @@ iOS のネイティブ実装は未提供です。iOS では `OsHeicToJpegConvert
     同様に扱います（`.hidden` は `.hidden.webp`、`..hidden` は
     `..hidden.webp` になります）。
 - `SanitizeResult` / `stripImageMetadataKeepingOrientationWithResult(Uint8List bytes)`
-  - JPEG / PNG / WebP のメタデータを同期的に除去し、結果を `SanitizeResult`
-    （`bytes` と `failed`）で返します。回転情報（EXIF Orientation の 2..8）だけは
-    最小限の EXIF として残します。非対応データは `failed: false` で元のバイト列を返し、
-    対応画像の解析に失敗した場合は `failed: true` で元のバイト列を返します。
+  - JPEG / PNG / WebP / TIFF / SVG のメタデータを同期的に除去し、結果を
+    `SanitizeResult`（`bytes` と `failed`）で返します。回転情報（EXIF Orientation
+    の 2..8）だけは最小限の EXIF として残します。
+    - TIFF は Classic TIFF（Little/Big Endian、マルチページ IFD チェーン、タイル）
+      を IFD ホワイトリスト方式で新規バッファに再構成し、EXIF / GPS / XMP / IPTC /
+      Photoshop IRB / MakerNote / テキスト系タグを除去します。Orientation と ICC
+      プロファイルは保持し、縮小サムネイル IFD は除外します。BigTIFF やカメラ RAW
+      （CR2 / DNG / SubIFDs）、JPEG 圧縮（Compression=6/7・JPEGTables）等は失敗扱いです。
+    - SVG は package:xml ベースの XML パーサで解析し、DOCTYPE 内部サブセットの
+      一般実体宣言（外部実体を除く）を解決した上で、`<metadata>` / `rdf:RDF` /
+      `sodipodi:namedview` / Illustrator メタデータ / `<title>` / `<desc>` /
+      コメント / `inkscape:*`・`sodipodi:*` 等の属性を名前空間 URI も考慮して除去し、
+      描画要素は保持します。
+      `href` / `xlink:href`（XLink 名前空間に束縛された任意のプレフィックスを含む）
+      および `style` 属性・`<style>` 要素内の `url(data:...)` の Data URI は
+      Base64（パーセントエンコード・base64url・非パディングを含む）と
+      パーセントエンコード/非 Base64（`data:image/svg+xml,...` 等）の両方に対応し、
+      埋め込まれた JPEG / PNG / WebP / TIFF / SVG も再帰的にメタデータ除去します
+      （再帰深度・要素ネスト深度の上限あり）。UTF-8 以外の XML 宣言や
+      UTF-16 / UTF-32 BOM 付きの SVG は失敗扱いとし、元のバイト列を
+      返します。
+    - 非対応データは `failed: false` で元のバイト列を返し、対応画像の解析に失敗した
+      場合は `failed: true` で元のバイト列を返します。
 - `stripImageMetadataKeepingOrientation(Uint8List bytes)`
   - `stripImageMetadataKeepingOrientationWithResult(bytes).bytes` を返す互換 API です。
     対応外・破損データは元のバイト列をそのまま返します。
