@@ -30,7 +30,7 @@ int? _scanJpegOrientation(Uint8List bytes) {
     }
     if (_isStandaloneJpegMarker(marker)) continue;
     if (pos + 2 > bytes.length) throw const FormatException('truncated JPEG');
-    final segmentLength = _readU16BE(bytes, pos);
+    final segmentLength = readU16BE(bytes, pos);
     if (segmentLength < 2 || pos + segmentLength > bytes.length) {
       throw const FormatException('invalid JPEG segment length');
     }
@@ -38,8 +38,8 @@ int? _scanJpegOrientation(Uint8List bytes) {
     final payloadEnd = pos + segmentLength;
     if (marker == 0xE1) {
       final payload = Uint8List.sublistView(bytes, payloadStart, payloadEnd);
-      if (_startsWith(payload, const [0x45, 0x78, 0x69, 0x66, 0, 0])) {
-        final found = _readOrientationFromExifPayload(payload);
+      if (hasPrefix(payload, const [0x45, 0x78, 0x69, 0x66, 0, 0])) {
+        final found = readOrientationFromExifPayload(payload);
         if (found != null) orientation ??= found;
       }
     }
@@ -51,7 +51,7 @@ int? _scanJpegOrientation(Uint8List bytes) {
 
 Uint8List _sanitizeJpeg(Uint8List bytes) {
   final orientation = _scanJpegOrientation(bytes);
-  final keepExif = _isRotationOrientation(orientation);
+  final keepExif = isRotationOrientation(orientation);
 
   final out = BytesBuilder(copy: false)..add(const [0xFF, 0xD8]);
   var inserted = false;
@@ -95,7 +95,7 @@ Uint8List _sanitizeJpeg(Uint8List bytes) {
       }
       continue;
     }
-    final segmentLength = _readU16BE(bytes, pos);
+    final segmentLength = readU16BE(bytes, pos);
     final segmentEnd = pos + segmentLength;
     final payloadStart = pos + 2;
     final payload = Uint8List.sublistView(bytes, payloadStart, segmentEnd);
@@ -103,11 +103,11 @@ Uint8List _sanitizeJpeg(Uint8List bytes) {
     var keep = true;
     switch (marker) {
       case 0xE0: // APP0 (JFIF のみ保持)
-        keep = _startsWith(payload, _jfifApp0Prefix);
+        keep = hasPrefix(payload, _jfifApp0Prefix);
       case 0xE1: // APP1 (Exif / XMP 等)
         keep = false;
       case 0xE2: // APP2 (ICC_PROFILE のみ保持)
-        keep = _startsWith(payload, const [
+        keep = hasPrefix(payload, const [
           0x49,
           0x43,
           0x43,
@@ -124,7 +124,7 @@ Uint8List _sanitizeJpeg(Uint8List bytes) {
       case >= 0xE3 && <= 0xED:
         keep = false;
       case 0xEE: // APP14 (Adobe のみ保持)
-        keep = _startsWith(payload, const [0x41, 0x64, 0x6F, 0x62, 0x65]);
+        keep = hasPrefix(payload, const [0x41, 0x64, 0x6F, 0x62, 0x65]);
       case 0xEF: // APP15
         keep = false;
       case 0xFE: // COM
@@ -133,8 +133,7 @@ Uint8List _sanitizeJpeg(Uint8List bytes) {
         keep = true;
     }
     if (keep) {
-      final isJfifApp0 =
-          marker == 0xE0 && _startsWith(payload, _jfifApp0Prefix);
+      final isJfifApp0 = marker == 0xE0 && hasPrefix(payload, _jfifApp0Prefix);
       if (!isJfifApp0) {
         // 最初の保持セグメントが JFIF APP0 でなければその直前に挿入する。
         insertExifIfNeeded();

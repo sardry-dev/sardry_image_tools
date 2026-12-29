@@ -7,10 +7,10 @@ part of 'image_tools.dart';
 /// JPEG / PNG / WebP / GIF のマジックバイトは即座に `false` とする。
 /// マジックバイトで判別できない場合のみ [fileName] の拡張子にフォールバックする。
 bool isHeicBytes(Uint8List bytes, {String? fileName}) {
-  if (_hasPrefix(bytes, _jpegMagic) ||
-      _hasPrefix(bytes, _pngMagic) ||
-      _hasPrefix(bytes, const [0x47, 0x49, 0x46, 0x38]) ||
-      _isWebp(bytes)) {
+  if (isJpegBytes(bytes) ||
+      isPngBytes(bytes) ||
+      hasPrefix(bytes, const [0x47, 0x49, 0x46, 0x38]) ||
+      isWebpBytes(bytes)) {
     return false;
   }
   final ftypResult = _isHeicFtyp(bytes);

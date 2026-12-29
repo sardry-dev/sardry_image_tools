@@ -3,7 +3,8 @@
 sardry の画像添付前処理をまとめた Flutter プラグインです。
 画像メタデータ（EXIF / XMP / IPTC / コメント等）のロスレス除去（JPEG / PNG /
 WebP / TIFF / SVG 対応）、HEIC 判定、OS の画像デコーダを使った HEIC → JPEG 変換、
-静止画の自動リサイズ、添付ファイルの前処理を提供します。
+静止画の自動リサイズ・WebP 変換、添付ファイルの前処理、画像切り抜きのコア
+（座標モデル・エンジン・コントローラ）を提供します。
 
 ## Android ネイティブ実装
 
@@ -140,6 +141,80 @@ iOS のネイティブ実装は未提供です。iOS では `OsHeicToJpegConvert
     (`com.tomadoi.app.sardry/image` / `convertHeicToJpeg`) で OS の HEIC 変換を呼び出します。
     Android / iOS 以外では即座に `null` を返します。チャネル名・メソッド名・
     プラットフォーム判定・警告ロガーを注入できます。
+
+## 画像切り抜きコア
+
+JPEG / PNG / WebP の静止画を対象にした切り抜き処理のコアです。UI ウィジェット
+（`ImageCropStyle` / `ImageCropView`）は含みません。文字列・ダイアログ・ファイル I/O・
+アプリ固有の依存は持ちません。
+
+- 対応形式: JPEG / PNG / WebP の静止画。アニメーション WebP と APNG、破損コンテナは
+  `isCroppableImage` が `false` を返し、呼び出し側でそのまま扱えるようにしています。
+- EXIF Orientation を考慮し、`imageWidth` / `imageHeight` と切り抜き座標は
+  正立後の画像空間（ピクセル座標は `toPixelRect` で取得）で扱います。
+  JPEG はデコーダが向きを反映済みのため二重回転せず、PNG の eXIf チャンクと
+  WebP の EXIF チャンクはコンテナから読み取って正立化します。
+- `prepareImageForCrop` は正立済みで長辺が `maxDimension` 以下の画像をデコード・
+  再エンコードせず、isolate も起動せずに元バイト列のまま返します。回転が必要
+  （Orientation 2..8）または `maxDimension` を超える場合のみ isolate で
+  デコード・正立化・縮小・再エンコードします。
+- 入出力形式は常に入力形式（JPEG / PNG / WebP）を維持します。デコード・切り抜き・
+  エンコードは `Isolate.run` で実行されます。
+- デコード前のヘッダで既定 100 MP の画素上限を確認します（乗算オーバーフローを
+  避けた判定）。`maxPixels <= 0` を指定すると `prepareImageForCrop` /
+  `cropImageBytes` とも画素上限を無効化します。
+- 再エンコード時は EXIF / GPS / カメラ情報や PNG の tEXt / iTXt などの
+  テキストメタデータ、WebP の EXIF / XMP を明示的にクリアし、出力へ持ち越しません。
+
+### 公開 API
+
+`package:sardry_image_tools/sardry_image_tools.dart` から以下を export します。
+
+- `CropHandle` / `CropAspectRatio` / `CropRect` / `PixelCropRect`
+  - `CropRect` は正規化された `left` / `top` / `width` / `height`（0..1）を保持します。
+  - `toPixelRect(imageWidth, imageHeight)`、`moveBy`、`resize`、
+    `withAspectRatio`、`clampToUnit`、`copyWith` を提供します。
+- `isCroppableImage(Uint8List bytes)`
+  - マジックバイトとコンテナのチャンクヘッダだけを調べます。デコードは行いません。
+    静止画の JPEG / PNG / WebP なら `true` を返し、APNG・アニメーション WebP・
+    チャンクヘッダが破損または切り詰められたコンテナは `false` を返します。
+- `prepareImageForCrop(Uint8List bytes, {int maxDimension, int quality, int maxPixels})`
+  - 空データ・非対応形式・アニメーション画像・破損データ・画素上限超過を
+    `ImageCropException`（`ImageCropErrorCode`）で報告します。`maxPixels` の
+    既定は 100,000,000 で、0 以下を指定すると画素上限を無効化します。
+  - 正立後の `imageWidth` / `imageHeight`、入力の `mimeType`、長辺
+    `maxDimension` 以下（既定 2048）に縮小したプレビュー（`previewBytes`）を
+    返します。`previewBytes` は入力形式と同じ形式です。
+  - 正立済みかつ `maxDimension` 以下なら元バイト列をそのまま返します。その場合、
+    元のメタデータは残ります。
+- `cropImageBytes(Uint8List bytes, {required CropRect rect, int quality, int maxPixels, bool returnOriginalIfFull = true})`
+  - 入出力形式は常に入力形式（JPEG / PNG / WebP）を維持します。
+  - 選択範囲がピクセル丸め後に正立後の画像全体と一致し、`returnOriginalIfFull`
+    が `true`（既定）の場合は、デコードせず元のバイト列をそのまま返し
+    `CroppedImage.isOriginal` を `true` にします。この場合、元のコンテナ・
+    メタデータがそのまま残るため、呼び出し側で `sanitizeImageMetadata` などの
+    メタデータ除去と組み合わせるか、`returnOriginalIfFull: false` で
+    再エンコードを強制してください（`isOriginal: false`）。
+  - 再エンコード時は EXIF / GPS / PNG テキスト / WebP EXIF 等のメタデータを
+    除去します。PNG は透過を保持し、WebP は非可逆（`quality` 既定 85）で
+    透過を保持します。
+  - `quality` は 0..100 に丸められ、`maxPixels` の既定は 100,000,000 です。
+    `maxPixels` に 0 以下を指定すると画素上限を無効化します。失敗は
+    `ImageCropException` で報告されます。
+- `ImageCropPreview` / `CroppedImage` / `ImageCropException` / `ImageCropErrorCode` / `ImageCropFormat`
+  - 上記 API の結果型・例外・形式（`jpeg` / `png` / `webp`）・エラー種別です。
+- `ImageCropController`
+  - 正立後の画像サイズ、選択範囲 `rect`、縦横比 `aspectRatio`、最小サイズ
+    `minSize` を保持する `ChangeNotifier` です。`setAspectRatio`、`reset`、
+    `moveBy`、`resize` を提供します。
+  - `aspectRatio` は **出力ピクセル空間の縦横比** として解釈されます。
+    `CropAspectRatio.square` は元画像が正方形でなくても出力を正方形にします。
+    コントローラが画像の縦横比を使って正規化選択空間へ変換します。一方
+    `CropRect.resize` や `CropRect.withAspectRatio` は画像サイズを知らないため、
+    `CropAspectRatio` を正規化選択座標（`CropRect.width / CropRect.height`）の
+    比率として解釈します。
+- 定数: `kDefaultMaxImagePixels`（100,000,000）、
+  `kDefaultMaxPreviewDimension`（2048）、`kDefaultJpegQuality`（85）
 
 ## テスト
 
