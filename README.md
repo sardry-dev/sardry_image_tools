@@ -198,7 +198,7 @@ JPEG / PNG / WebP の静止画を対象にした切り抜き処理のコアで�
   - 再エンコード時は EXIF / GPS / PNG テキスト / WebP EXIF 等のメタデータを
     除去します。PNG は透過を保持し、WebP は非可逆（`quality` 既定 85）で
     透過を保持します。
-  - `quality` は 0..100 に丸められ、`maxPixels` の既定は 100,000,000 です。
+  - `quality` は 1..100 に丸められ、`maxPixels` の既定は 100,000,000 です。
     `maxPixels` に 0 以下を指定すると画素上限を無効化します。失敗は
     `ImageCropException` で報告されます。
 - `ImageCropPreview` / `CroppedImage` / `ImageCropException` / `ImageCropErrorCode` / `ImageCropFormat`

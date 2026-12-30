@@ -70,7 +70,7 @@ const int kDefaultMaxImagePixels = 100000000;
 /// Default longest side of the preview image in pixels.
 const int kDefaultMaxPreviewDimension = 2048;
 
-/// Default quality (0..100) used for previews and JPEG/WebP output.
+/// Default quality (1..100) used for previews and JPEG/WebP output.
 const int kDefaultJpegQuality = 85;
 Never _fail(ImageCropErrorCode code, String message) =>
     throw ImageCropException(code, message);
@@ -329,7 +329,7 @@ Uint8List _encodeImage(
   int quality,
   String target,
 ) {
-  final clampedQuality = quality.clamp(0, 100).toInt();
+  final clampedQuality = quality.clamp(1, 100).toInt();
   try {
     return switch (kind) {
       StillImageKind.jpeg => img.encodeJpg(image, quality: clampedQuality),

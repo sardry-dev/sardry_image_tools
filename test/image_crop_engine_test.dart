@@ -644,5 +644,33 @@ void main() {
       final passthrough = await cropImageBytes(jpeg, rect: CropRect.full);
       expect(img.decodeJpgExif(passthrough.bytes)?.imageIfd.orientation, 6);
     });
+    test('quality <= 0 や > 100 は 1..100 に丸められ JPEG / WebP とも失敗しない', () async {
+      final jpeg = _fixture('sample_exif_gps_orient6.jpg');
+      final webp = _fixture('sample_exif_orient8.webp');
+      for (final q in const [-5, 0, 500]) {
+        final croppedJpg = await cropImageBytes(
+          jpeg,
+          rect: topHalf,
+          quality: q,
+        );
+        expect(croppedJpg.format, ImageCropFormat.jpeg);
+        expect(img.decodeJpg(croppedJpg.bytes), isNotNull);
+
+        final croppedWebp = await cropImageBytes(
+          webp,
+          rect: topHalf,
+          quality: q,
+        );
+        expect(croppedWebp.format, ImageCropFormat.webp);
+        expect(img.decodeWebP(croppedWebp.bytes), isNotNull);
+
+        final previewJpg = await prepareImageForCrop(
+          jpeg,
+          maxDimension: 12,
+          quality: q,
+        );
+        expect(img.decodeJpg(previewJpg.previewBytes), isNotNull);
+      }
+    });
   });
 }
