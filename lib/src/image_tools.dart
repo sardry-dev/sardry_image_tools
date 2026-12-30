@@ -13,6 +13,8 @@ import 'dart:typed_data';
 import 'package:xml/xml.dart';
 import 'package:xml/xml_events.dart';
 
+import 'binary_utils.dart';
+
 part 'bytes.dart';
 part 'exif.dart';
 part 'heic.dart';
@@ -43,13 +45,13 @@ SanitizeResult stripImageMetadataKeepingOrientationWithResult(
 
 SanitizeResult _stripImageMetadataWithDepth(Uint8List bytes, int depth) {
   try {
-    if (_hasPrefix(bytes, _jpegMagic)) {
+    if (isJpegBytes(bytes)) {
       return SanitizeResult(_sanitizeJpeg(bytes), failed: false);
     }
-    if (_hasPrefix(bytes, _pngMagic)) {
+    if (isPngBytes(bytes)) {
       return SanitizeResult(_sanitizePng(bytes), failed: false);
     }
-    if (_isWebp(bytes)) {
+    if (isWebpBytes(bytes)) {
       return SanitizeResult(_sanitizeWebp(bytes), failed: false);
     }
     if (_isTiff(bytes)) {
@@ -90,8 +92,8 @@ Future<Uint8List> sanitizeImageMetadata(Uint8List bytes) async =>
     (await sanitizeImageMetadataWithResult(bytes)).bytes;
 
 bool _isSupportedImage(Uint8List bytes) =>
-    _hasPrefix(bytes, _jpegMagic) ||
-    _hasPrefix(bytes, _pngMagic) ||
-    _isWebp(bytes) ||
+    isJpegBytes(bytes) ||
+    isPngBytes(bytes) ||
+    isWebpBytes(bytes) ||
     _isTiff(bytes) ||
     _isSvg(bytes);

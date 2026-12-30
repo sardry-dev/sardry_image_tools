@@ -102,19 +102,19 @@ bool _svgRootIsSvg(List<int> c, [int start = 0]) {
 
 bool _isSvg(Uint8List bytes) {
   if (bytes.isEmpty) return false;
-  if (_hasPrefix(bytes, const [0, 0, 0xFE, 0xFF])) {
+  if (hasPrefix(bytes, const [0, 0, 0xFE, 0xFF])) {
     return _svgRootIsSvg(_decodeSvgPrefix(bytes, 4, 4, true));
   }
-  if (_hasPrefix(bytes, const [0xFF, 0xFE, 0, 0])) {
+  if (hasPrefix(bytes, const [0xFF, 0xFE, 0, 0])) {
     return _svgRootIsSvg(_decodeSvgPrefix(bytes, 4, 4, false));
   }
-  if (_hasPrefix(bytes, const [0xFE, 0xFF])) {
+  if (hasPrefix(bytes, const [0xFE, 0xFF])) {
     return _svgRootIsSvg(_decodeSvgPrefix(bytes, 2, 2, true));
   }
-  if (_hasPrefix(bytes, const [0xFF, 0xFE])) {
+  if (hasPrefix(bytes, const [0xFF, 0xFE])) {
     return _svgRootIsSvg(_decodeSvgPrefix(bytes, 2, 2, false));
   }
-  final start = _hasPrefix(bytes, const [0xEF, 0xBB, 0xBF]) ? 3 : 0;
+  final start = hasPrefix(bytes, const [0xEF, 0xBB, 0xBF]) ? 3 : 0;
   return _svgRootIsSvg(bytes, start) && bytes.indexOf(0, start) < 0;
 }
 
@@ -269,10 +269,10 @@ const _invalidXmlDeclaration = FormatException('invalid XML declaration');
 
 Uint8List _sanitizeSvg(Uint8List bytes, int depth) {
   if (depth > _maxSvgEmbeddedDepth) throw _svgDepthError;
-  if (_hasPrefix(bytes, const [0, 0, 0xFE, 0xFF]) ||
-      _hasPrefix(bytes, const [0xFF, 0xFE, 0, 0]) ||
-      _hasPrefix(bytes, const [0xFE, 0xFF]) ||
-      _hasPrefix(bytes, const [0xFF, 0xFE])) {
+  if (hasPrefix(bytes, const [0, 0, 0xFE, 0xFF]) ||
+      hasPrefix(bytes, const [0xFF, 0xFE, 0, 0]) ||
+      hasPrefix(bytes, const [0xFE, 0xFF]) ||
+      hasPrefix(bytes, const [0xFF, 0xFE])) {
     throw _unsupportedSvgEncoding;
   }
   var text = utf8.decode(bytes);

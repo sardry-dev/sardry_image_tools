@@ -136,10 +136,10 @@ class _KeptTiffIfd {
 int _alignTiff2(int value) => (value + 1) & ~1;
 
 int _tiffU16(Uint8List b, int o, bool bigEndian) =>
-    bigEndian ? _readU16BE(b, o) : _readU16LE(b, o);
+    bigEndian ? readU16BE(b, o) : readU16LE(b, o);
 
 int _tiffU32(Uint8List b, int o, bool bigEndian) =>
-    bigEndian ? _readU32BE(b, o) : _readU32LE(b, o);
+    bigEndian ? readU32BE(b, o) : readU32LE(b, o);
 
 int? _tiffScalar(Map<int, _RawTiffEntry> entries, int tag, bool be) {
   final e = entries[tag];
@@ -457,9 +457,9 @@ Uint8List _sanitizeTiff(Uint8List bytes) {
 
   final out = Uint8List(outputSize);
   void w16(int o, int v) =>
-      bigEndian ? _writeU16BE(out, o, v) : _writeU16LE(out, o, v);
+      bigEndian ? writeU16BE(out, o, v) : writeU16LE(out, o, v);
   void w32(int o, int v) =>
-      bigEndian ? _writeU32BE(out, o, v) : _writeU32LE(out, o, v);
+      bigEndian ? writeU32BE(out, o, v) : writeU32LE(out, o, v);
   out[0] = out[1] = bigEndian ? 0x4D : 0x49;
   w16(2, 42);
   w32(4, ifdOffsets.first);
